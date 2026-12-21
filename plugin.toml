@@ -1,6 +1,6 @@
 id = "moyisuosheng.easy-deploy"
 name = "Easy Deploy"
-version = "1.5.1"
+version = "1.5.2"
 description = "One-click SSH deployment for OpenIDEA: host book with proxy chains, reusable commands, upload profiles (SFTP/SCP, regex entries, exclude suffixes, pre/post commands), parallel deploy groups, SFTP panel, encrypted import/export and Arthas hot reload — a functional counterpart of the easy-deploy IntelliJ plugin, driven by your system OpenSSH client."
 authors = ["moyisuosheng"]
 license = "MIT"
@@ -8,6 +8,13 @@ homepage = "https://github.com/moyisuosheng/easy-deploy-openidea"
 categories = ["tools"]
 icon = "icons/easy-deploy.svg"
 change-notes = """
+1.5.2 — security fix: closes a local command / option-injection hole in SSH, SFTP and SCP.
+Host addresses and user names (target and every jump hop) are now validated on save and
+import, and the SSH command builder inserts an `--` option terminator before the
+destination and before scp sources/target, so a crafted `username = "-oProxyCommand=..."`
+or a path beginning with `-` can no longer be parsed by OpenSSH as a local option and
+execute arbitrary commands. Relative local scp paths beginning with `-` are prefixed
+with `./`.
 1.5.1 — remove the "Deploy Default Group" action from the main toolbar. The toolbar now carries no
 Easy Deploy action (the right-side tool window button opens the panel); "Deploy Default Group"
 stays available from the Tools menu and the project-view / editor context menus, and the

@@ -48,6 +48,31 @@ pub fn new_uid(salt: u64) -> String {
     format!("{:x}{:04x}", nanos, salt & 0xffff)
 }
 
+/// Rejects host identity fields (user name / address) that OpenSSH could
+/// otherwise parse as command-line options or extra arguments — for example a
+/// crafted `-oProxyCommand=...` or a value containing spaces. `allow_colon`
+/// permits `:` (needed for IPv6 addresses) but not for user names. This is the
+/// machine-checkable form reused by both `Config::save_server` / `Config::import`
+/// and the SSH command builder in `ssh_args`.
+pub fn safe_host_token(s: &str, allow_colon: bool) -> bool {
+    if s.is_empty() || s.starts_with('-') {
+        return false;
+    }
+    s.chars()
+        .all(|c| !c.is_whitespace() && !c.is_control() && c != ',' && c != '@' && (allow_colon || c != ':'))
+}
+
+/// Human-readable validation for the host identity, used when a host is saved.
+pub fn validate_host_identity(username: &str, ip: &str) -> Result<(), String> {
+    if !safe_host_token(ip, true) {
+        return Err("Host address (IP / domain) contains invalid characters".into());
+    }
+    if !safe_host_token(username, false) {
+        return Err("User name contains invalid characters".into());
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Host (SshServer)
 // ---------------------------------------------------------------------------
@@ -624,6 +649,7 @@ impl Config {
         if server.username.is_empty() {
             return Err("User name is required".into());
         }
+        validate_host_identity(&server.username, &server.ip)?;
         if server.port == 0 {
             server.port = DEFAULT_SSH_PORT;
         }
@@ -1015,19 +1041,19 @@ impl Config {
         for info in &incoming.host_infos {
             let mut server = info.server.clone();
             let old_id = server.id;
-            if server.ip.trim().is_empty() || server.username.trim().is_empty() {
+            let ip = server.ip.trim().to_owned();
+            let username = server.username.trim().to_owned();
+            if ip.is_empty() || username.is_empty() || !safe_host_token(&ip, true) || !safe_host_token(&username, false) {
                 summary.skipped.push(format!(
-                    "Host #{} ({}@{}) has no address or user name",
-                    old_id,
-                    server.username,
-                    server.ip
+                    "Host #{} ({}@{}) has an invalid address or user name",
+                    old_id, username, ip
                 ));
                 continue;
             }
             server.id = self.max_server_id() + 1;
             server.uid = new_uid(server.id as u64);
-            server.ip = server.ip.trim().to_owned();
-            server.username = server.username.trim().to_owned();
+            server.ip = ip;
+            server.username = username;
             if server.port == 0 {
                 server.port = DEFAULT_SSH_PORT;
             }
@@ -1485,6 +1511,47 @@ mod tests {
         assert!(cfg2
             .save_profile(UploadProfile { name: "p".into(), ssh_id: s.id, file: "  ".into(), location: "/x".into(), ..Default::default() })
             .is_err());
+    }
+
+    #[test]
+    fn host_identity_rejects_option_injection_payloads() {
+        let mut cfg = Config::default();
+        // A crafted user name that OpenSSH would parse as an option.
+        assert!(cfg
+            .save_server(SshServer { ip: "x".into(), username: "-oProxyCommand=echo PWNED".into(), ..Default::default() })
+            .is_err());
+        // Leading `-`, whitespace, commas and `@` are rejected for the address.
+        for bad_ip in ["-oProxyCommand=x", "10.0.0.1 extra", "10.0.0.1,evil", "user@host"] {
+            assert!(cfg.save_server(SshServer { ip: bad_ip.into(), username: "root".into(), ..Default::default() }).is_err(), "ip should be rejected: {bad_ip}");
+        }
+        // User names must not contain `:`, `@` or whitespace.
+        for bad_user in ["a:b", "a@b", "has space", "-flag"] {
+            assert!(cfg.save_server(SshServer { ip: "10.0.0.1".into(), username: bad_user.into(), ..Default::default() }).is_err(), "user should be rejected: {bad_user}");
+        }
+        // Normal identities (domain with a hyphen, IPv6) are still accepted.
+        assert!(safe_host_token("my-host.example.com", true));
+        assert!(safe_host_token("::1", true));
+        assert!(cfg.save_server(SshServer { ip: "my-host.example.com".into(), username: "ops".into(), ..Default::default() }).is_ok());
+    }
+
+    #[test]
+    fn import_skips_hosts_with_option_injection_payloads() {
+        let json = r#"{
+            "options": {"command": true, "uploadProfile": true, "serverTags": true},
+            "version": "1.3.9",
+            "hostInfos": [
+                {"server": {"id": 1, "ip": "10.1.1.1", "port": 22, "username": "good", "authType": 1}},
+                {"server": {"id": 2, "ip": "x", "port": 22, "username": "-oProxyCommand=echo PWNED_LOCAL_EXEC >&2; exit 1 #", "authType": 1}},
+                {"server": {"id": 3, "ip": "10.1.1.3 extra", "port": 22, "username": "u", "authType": 1}}
+            ]
+        }"#;
+        let incoming: ExportConfig = serde_json::from_str(json).unwrap();
+        let mut cfg = Config::default();
+        let summary = cfg.import(&incoming);
+        assert_eq!(summary.servers, 1);
+        assert_eq!(summary.skipped.len(), 2);
+        assert_eq!(cfg.ssh_servers.len(), 1);
+        assert_eq!(cfg.ssh_servers[0].username, "good");
     }
 
     #[test]

@@ -144,7 +144,7 @@ pub fn auth_error(err: &AuthError, cfg: &Config) -> OpError {
         | AuthError::SshpassUnavailable { host_id, .. }
         | AuthError::EmptyKeyPath { host_id, .. }
         | AuthError::ProxyMissing { host_id } => Some(*host_id),
-        AuthError::MultiplePasswords | AuthError::ProxyCycle => None,
+        AuthError::MultiplePasswords | AuthError::ProxyCycle | AuthError::InvalidHostIdentity { .. } => None,
     };
     let server = host_id.and_then(|id| cfg.server(id));
     let host_name = server.map(|s| s.display_name()).unwrap_or_default();
@@ -164,6 +164,10 @@ pub fn auth_error(err: &AuthError, cfg: &Config) -> OpError {
         AuthError::EmptyKeyPath { host, .. } => (
             "key",
             format!("主机 [{host}] 选择了私钥认证，但尚未配置私钥文件路径。"),
+        ),
+        AuthError::InvalidHostIdentity { host } => (
+            "invalid_host",
+            format!("主机 [{host}] 的地址或用户名不合法：不能以 `-` 开头，也不能包含空格或特殊字符。请检查主机配置。"),
         ),
         AuthError::ProxyMissing { host_id: id } => ("proxy", format!("代理主机 #{id} 不存在。")),
         AuthError::ProxyCycle => ("proxy", "主机代理链存在循环依赖，请检查代理（Proxy）配置。".to_owned()),

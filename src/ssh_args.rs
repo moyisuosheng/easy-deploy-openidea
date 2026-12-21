@@ -14,7 +14,7 @@
 //! `-b` turns on BatchMode, which skips password/passphrase authentication
 //! entirely (so neither sshpass nor askpass could answer the prompt).
 
-use crate::model::{AUTH_PASSWORD, SshServer};
+use crate::model::{safe_host_token, AUTH_PASSWORD, SshServer};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -72,6 +72,9 @@ pub enum AuthError {
     MultiplePasswords,
     /// Private-key authentication is selected but no key file is configured.
     EmptyKeyPath { host_id: i32, host: String },
+    /// A host's address or user name (target or a jump hop) would be parsed by
+    /// OpenSSH as a command-line option or extra argument (option injection).
+    InvalidHostIdentity { host: String },
     ProxyMissing { host_id: i32 },
     ProxyCycle,
 }
@@ -84,6 +87,7 @@ impl AuthError {
             AuthError::SshpassUnavailable { .. } => "sshpass_unavailable",
             AuthError::MultiplePasswords => "multiple_passwords",
             AuthError::EmptyKeyPath { .. } => "empty_key_path",
+            AuthError::InvalidHostIdentity { .. } => "invalid_host_identity",
             AuthError::ProxyMissing { .. } => "proxy_missing",
             AuthError::ProxyCycle => "proxy_cycle",
         }
@@ -106,6 +110,9 @@ impl fmt::Display for AuthError {
             }
             AuthError::EmptyKeyPath { host, .. } => {
                 write!(f, "Private key authentication is selected for host [{host}] but no key file is configured.")
+            }
+            AuthError::InvalidHostIdentity { host } => {
+                write!(f, "Host [{host}] has an invalid address or user name (it must not start with '-', or contain spaces or special characters).")
             }
             AuthError::ProxyMissing { host_id } => write!(f, "Proxy host #{host_id} does not exist."),
             AuthError::ProxyCycle => {
@@ -199,6 +206,19 @@ pub fn scp_remote_spec(server: &SshServer, remote_path: &str) -> String {
     format!("{}:{}", destination(server), remote_path)
 }
 
+/// Prefixes relative local scp paths that begin with `-` with `./` so they are
+/// never parsed as options. Remote specs (`user@host:path`) contain `:` and
+/// absolute local paths start with `/` or a drive letter, so neither is touched;
+/// the `--` terminator added by [`build`] already protects them from option
+/// injection.
+fn scp_safe_path(path: &str) -> String {
+    if !path.contains(':') && path.starts_with('-') {
+        format!("./{path}")
+    } else {
+        path.to_owned()
+    }
+}
+
 /// Returns a copy of an interactive `ssh` command that runs `remote_command`
 /// on the remote host (used to open a terminal in a given directory).
 pub fn with_remote_command(mut cmd: BuiltCommand, remote_command: &str) -> BuiltCommand {
@@ -230,6 +250,12 @@ pub fn build(
     let mut first_password_host: Option<(i32, String)> = None;
 
     for h in &hosts_for_auth {
+        // Defence in depth: refuse identities that OpenSSH would parse as
+        // options or extra arguments (e.g. `-oProxyCommand=...`), even if a
+        // hand-edited config bypassed save/import validation.
+        if !safe_host_token(h.username.trim(), false) || !safe_host_token(h.ip.trim(), true) {
+            return Err(AuthError::InvalidHostIdentity { host: h.display_name() });
+        }
         let sec = secrets.get(&h.id);
         if h.auth_kind() == AUTH_PASSWORD {
             let pw = sec.and_then(|s| s.password.clone()).filter(|p| !p.is_empty());
@@ -348,6 +374,7 @@ pub fn build(
             let mut a = opts;
             a.push("-p".to_owned());
             a.push(chain.target.port.to_string());
+            a.push("--".to_owned());
             a.push(dest);
             a.push(remote_cmd.clone());
             ("ssh".to_owned(), a)
@@ -357,6 +384,7 @@ pub fn build(
             let mut a = opts;
             a.push("-P".to_owned());
             a.push(chain.target.port.to_string());
+            a.push("--".to_owned());
             a.push(dest);
             ("sftp".to_owned(), a)
         }
@@ -367,8 +395,12 @@ pub fn build(
             if *recursive {
                 a.push("-r".to_owned());
             }
-            a.extend(sources.iter().cloned());
-            a.push(target.clone());
+            // `--` ends option parsing so a source/target that begins with `-`
+            // is treated as a path; relative local paths are still prefixed with
+            // `./` so they are never mistaken for options by scp.
+            a.push("--".to_owned());
+            a.extend(sources.iter().map(|s| scp_safe_path(s)));
+            a.push(scp_safe_path(target));
             ("scp".to_owned(), a)
         }
         Purpose::Interactive => {
@@ -376,6 +408,7 @@ pub fn build(
             a.push("-t".to_owned());
             a.push("-p".to_owned());
             a.push(chain.target.port.to_string());
+            a.push("--".to_owned());
             a.push(dest);
             ("ssh".to_owned(), a)
         }
@@ -656,5 +689,57 @@ mod tests {
         assert_eq!(opt_value(&cmd.args, "StrictHostKeyChecking"), Some("StrictHostKeyChecking=no"));
         assert_eq!(opt_value(&cmd.args, "ServerAliveInterval"), Some("ServerAliveInterval=60"));
         assert_eq!(opt_value(&cmd.args, "ConnectTimeout"), Some("ConnectTimeout=25"));
+    }
+
+    #[test]
+    fn option_terminator_precedes_destination_and_scp_paths() {
+        let chain = resolve_chain(&servers(), 2).unwrap();
+        // ssh Exec
+        let exec = build(&chain, &Purpose::Exec("id".into()), &HashMap::new(), &io(false)).unwrap();
+        assert_eq!(exec.args[exec.args.len() - 3], "--");
+        assert_eq!(exec.args[exec.args.len() - 2], "ops@10.0.0.2");
+        assert_eq!(exec.args[exec.args.len() - 1], "id");
+        // sftp
+        let sftp = build(&chain, &Purpose::Sftp, &HashMap::new(), &io(false)).unwrap();
+        assert_eq!(sftp.args[sftp.args.len() - 2], "--");
+        assert_eq!(sftp.args[sftp.args.len() - 1], "ops@10.0.0.2");
+        // ssh Interactive
+        let term = build(&chain, &Purpose::Interactive, &HashMap::new(), &io(false)).unwrap();
+        assert_eq!(term.args[term.args.len() - 2], "--");
+        assert_eq!(term.args[term.args.len() - 1], "ops@10.0.0.2");
+        // scp: `--` sits before the sources and target
+        let scp = build(
+            &chain,
+            &Purpose::Scp { recursive: true, sources: vec!["C:/proj/dist".into()], target: "ops@10.0.0.2:/opt/app/".into() },
+            &HashMap::new(),
+            &io(false),
+        )
+        .unwrap();
+        let i = scp.args.iter().position(|a| a == "--").unwrap();
+        assert_eq!(&scp.args[i + 1..], &["C:/proj/dist".to_owned(), "ops@10.0.0.2:/opt/app/".to_owned()]);
+    }
+
+    #[test]
+    fn build_rejects_host_identities_that_are_option_payloads() {
+        let mut s = servers();
+        s[2].username = "-oProxyCommand=echo PWNED_LOCAL_EXEC >&2; exit 1 #".into();
+        s[2].ip = "x".into();
+        let chain = resolve_chain(&s, 3).unwrap();
+        let err = build(&chain, &Purpose::Exec("id".into()), &HashMap::new(), &io(true)).unwrap_err();
+        assert_eq!(err.code(), "invalid_host_identity");
+        // A jump hop is validated too.
+        let mut s2 = servers();
+        s2[0].ip = "-oProxyCommand=x".into();
+        let chain2 = resolve_chain(&s2, 2).unwrap();
+        assert_eq!(build(&chain2, &Purpose::Exec("id".into()), &HashMap::new(), &io(false)).unwrap_err().code(), "invalid_host_identity");
+    }
+
+    #[test]
+    fn scp_relative_local_paths_with_leading_dash_get_dot_slash() {
+        assert_eq!(scp_safe_path("-oProxyCommand=x"), "./-oProxyCommand=x");
+        assert_eq!(scp_safe_path("notes.txt"), "notes.txt");
+        assert_eq!(scp_safe_path("/abs/path"), "/abs/path");
+        assert_eq!(scp_safe_path("C:/proj/dist"), "C:/proj/dist");
+        assert_eq!(scp_safe_path("ops@10.0.0.2:/opt/app"), "ops@10.0.0.2:/opt/app");
     }
 }
