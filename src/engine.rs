@@ -318,11 +318,15 @@ fn format_elapsed(ms: u64) -> String {
     }
 }
 
-/// A fixed-width text progress bar, e.g. `[████████░░░░░░░░░░░░]`.
+/// A fixed-width text progress bar, e.g. `[##########----------]`.
+///
+/// Pure ASCII is used on purpose: the Unicode block elements (`█` / `░`) are
+/// rendered full-width or as tofu boxes by CJK font fallbacks in the IDE
+/// webview on Chinese Windows, which breaks the bar's alignment.
 pub fn progress_bar(percent: u32) -> String {
     let pct = percent.min(100) as usize;
     let filled = ((pct * PROGRESS_BAR_WIDTH + 50) / 100).min(PROGRESS_BAR_WIDTH);
-    format!("{}{}", "█".repeat(filled), "░".repeat(PROGRESS_BAR_WIDTH - filled))
+    format!("{}{}", "#".repeat(filled), "-".repeat(PROGRESS_BAR_WIDTH - filled))
 }
 
 fn elide_name(name: &str, max_chars: usize) -> String {
@@ -2372,11 +2376,11 @@ mod tests {
 
     #[test]
     fn progress_bar_has_fixed_width_and_rounds() {
-        assert_eq!(progress_bar(0), "░░░░░░░░░░░░░░░░░░░░");
-        assert_eq!(progress_bar(50), "██████████░░░░░░░░░░");
-        assert_eq!(progress_bar(100), "████████████████████");
-        assert_eq!(progress_bar(150), "████████████████████");
-        assert_eq!(progress_bar(5), "█░░░░░░░░░░░░░░░░░░░");
+        assert_eq!(progress_bar(0), "--------------------");
+        assert_eq!(progress_bar(50), "##########----------");
+        assert_eq!(progress_bar(100), "####################");
+        assert_eq!(progress_bar(150), "####################");
+        assert_eq!(progress_bar(5), "#-------------------");
         assert_eq!(progress_bar(42).chars().count(), 20);
     }
 
@@ -2464,7 +2468,7 @@ mod tests {
         let label = tr.short_label(1000);
         assert!(label.contains("50%") && label.contains("2.0 MB / 4.0 MB") && label.contains("2.0 MB/s"), "label={label}");
         let running = tr.bar_line(1000, TransferOutcome::Running);
-        assert!(running.contains("[██████████░░░░░░░░░░] 50%"), "bar={running}");
+        assert!(running.contains("[##########----------] 50%"), "bar={running}");
         assert!(running.contains("app.jar") && running.contains("2.0 MB/s"), "bar={running}");
         let done = tr.bar_line(1000, TransferOutcome::Success);
         assert!(done.contains("100%") && done.contains("用时 1.0s") && done.contains("4.0 MB / 4.0 MB"), "bar={done}");

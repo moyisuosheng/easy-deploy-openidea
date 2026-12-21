@@ -20,7 +20,7 @@
 | 添加 / 编辑 / 删除 / 共享命令 | 命令弹窗 | 每台主机可维护本机命令并勾选“共享”；执行形式 `cd 工作目录; 内容`，支持流式输出、取消、复制命令行 |
 | 上传文件 / 目录、过滤 | 上传配置弹窗 | `path` 与 `path::1`（正则）条目、目录递归上传、`*.log;*.iml` 后缀排除、前置/后置命令、前置 / 后置工作目录开关（`preUseUploadPath` / `postUseUploadPath`）、常用标记 |
 | 部署服务、并行部署 | 部署分组 + 任务控制台 | 分组内多主机多配置，顺序或并行（并行度 1–6），失败策略、进度、流式日志、取消、详情 |
-| 上传进度条 | 日志文本进度条 + 任务行百分比 | 大文件（≥ 1 MiB）单独成步并轮询远端大小，日志打印 `[████…] 42% · 18.0 MB / 43.2 MB · 6.0 MB/s · app.jar`，任务行百分比按字节推进；小文件分批上传，每批起止各打印一条进度条；失败 / 取消保留当前进度 |
+| 上传进度条 | 日志文本进度条 + 任务行百分比 | 大文件（≥ 1 MiB）单独成步并轮询远端大小，日志打印 `[########------------] 42% · 18.0 MB / 43.2 MB · 6.0 MB/s · app.jar`，任务行百分比按字节推进；小文件分批上传，每批起止各打印一条进度条；失败 / 取消保留当前进度 |
 | 打开终端 | 主机操作 / 工具栏 | 通过 IDE 终端会话执行系统 `ssh`，可指定远端起始目录 |
 | SFTP 传输面板 | SFTP 页 | 远端 / 本地双窗格：上传、下载、新建目录、重命名、删除、改权限、当前目录开终端、最近路径历史 |
 | 密钥登录、跳板机 | 主机认证方式 + 代理链 | `ProxyJump` 生成；密码 / 私钥口令在 Windows 上通过 OpenSSH 内置 askpass 自动输入（无需 sshpass），也可用 sshpass；可选“记住密码”（Windows DPAPI 加密保存） |
@@ -116,7 +116,7 @@ GitHub Release 对 v1.5.2 同时提供两种包：
 
 说明：
 
-- 当前版本 **v1.5.2**（安全修复）：关闭 SSH / SFTP / SCP 的本地命令（选项）注入漏洞。主机地址与用户名（目标主机与每一跳代理）在保存与导入时都会校验（不能以 `-` 开头、不能含空格或特殊字符），SSH 命令构建器还会在 destination 之前、scp 的 sources/target 之前插入 `--` 选项终止符，以 `-` 开头的相对本地 scp 路径会加 `./` 前缀——因此类似 `username = "-oProxyCommand=..."` 的恶意主机名或 `-` 开头的路径不会再被 OpenSSH 解析为本地选项并执行任意命令。v1.5.1 移除主工具栏上的“部署默认分组”动作（主工具栏不再放任何 Easy Deploy 动作，右侧栏工具窗口按钮打开面板，`deploy-default` 命令仍保留在“工具”菜单与项目树 / 编辑器右键菜单，可绑定快捷键）。v1.5.0 的变化保持不变：① `useUploadPath` 从命令编辑器移回上传配置，并拆分为两个独立开关——前置命令“使用本次上传的远端目录作为工作目录”（`preUseUploadPath`）与后置命令同名开关（`postUseUploadPath`）；原版上传配置级 `useUploadPath` 与 v1.3.0–v1.4.0 的命令级 `Command.useUploadPath` 继续兼容，并在保存上传配置时迁移为两个新开关；② 去掉主工具栏上重复的“打开面板”图标。v1.4.0 的文件上传进度条（日志打印 `[██████████░░░░░░░░░░] 50% · 2.0 MB / 4.0 MB · 2.0 MB/s · app.jar`，任务行百分比随字节推进，Run 控制台同步）、v1.3.0 的运行/调试配置与单个 `fs.read:~` 权限均保持不变。建议在 **审核权限** 中确认 `process:powershell` 已勾选（大文件进度探针与密码主机认证也需要 `process:sftp` / `process:ssh`，`D:\Downloads` 目录浏览与运行配置需要 `process:powershell`）。
+- 当前版本 **v1.5.3**（进度条显示修复）：上传进度条改用纯 ASCII 字符（`#` 填充、`-` 空白，形如 `[##########----------]`），不再使用 `█`/`░` 方块字符——它们在中文 Windows 的 IDE webview 里会被 CJK 字体渲染成全角或方框，导致进度条错位、显示不正常；v1.5.2 的安全修复保持不变：关闭 SSH / SFTP / SCP 的本地命令（选项）注入漏洞。主机地址与用户名（目标主机与每一跳代理）在保存与导入时都会校验（不能以 `-` 开头、不能含空格或特殊字符），SSH 命令构建器还会在 destination 之前、scp 的 sources/target 之前插入 `--` 选项终止符，以 `-` 开头的相对本地 scp 路径会加 `./` 前缀——因此类似 `username = "-oProxyCommand=..."` 的恶意主机名或 `-` 开头的路径不会再被 OpenSSH 解析为本地选项并执行任意命令。v1.5.1 移除主工具栏上的“部署默认分组”动作（主工具栏不再放任何 Easy Deploy 动作，右侧栏工具窗口按钮打开面板，`deploy-default` 命令仍保留在“工具”菜单与项目树 / 编辑器右键菜单，可绑定快捷键）。v1.5.0 的变化保持不变：① `useUploadPath` 从命令编辑器移回上传配置，并拆分为两个独立开关——前置命令“使用本次上传的远端目录作为工作目录”（`preUseUploadPath`）与后置命令同名开关（`postUseUploadPath`）；原版上传配置级 `useUploadPath` 与 v1.3.0–v1.4.0 的命令级 `Command.useUploadPath` 继续兼容，并在保存上传配置时迁移为两个新开关；② 去掉主工具栏上重复的“打开面板”图标。v1.4.0 的文件上传进度条（日志打印 `[##########----------] 50% · 2.0 MB / 4.0 MB · 2.0 MB/s · app.jar`，任务行百分比随字节推进，Run 控制台同步）、v1.3.0 的运行/调试配置与单个 `fs.read:~` 权限均保持不变。建议在 **审核权限** 中确认 `process:powershell` 已勾选（大文件进度探针与密码主机认证也需要 `process:sftp` / `process:ssh`，`D:\Downloads` 目录浏览与运行配置需要 `process:powershell`）。
 - **插件 id 说明**：插件市场要求插件 id 以发布者前缀开头，因此 id 为 `moyisuosheng.easy-deploy`。早期本地开发时使用过无前缀 id `easy-deploy` 的未签名包；两者是不同插件，存储、授权互不影响（不会自动迁移旧配置），如仍装有旧开发包建议先卸载再安装本包。
 - 官方签名包由 `openidea-plugin pack --key … --publisher moyisuosheng` 生成并写入 `SIGNATURE.json`（Ed25519，签名内容为插件 id、版本与文件摘要），并通过 `openidea-plugin check` 校验；这与 OpenIDEA 0.1.62 的打包规则（`crates/ide-extension/src/package.rs`）一致。插件 SDK（`vendor/openidea-plugin`）与 IDE 0.1.62 源码中的 `sdk/rust/openidea-plugin` 一致（API 1.25.0）。
 
@@ -295,7 +295,7 @@ cd <工作目录>; <内容>
 | 普通命令 | `Execute command on ip:port : {cd dir; content}` |
 | 后置命令 | `Execute post-upload command on ip:port : {cd dir; content}` |
 | 命令结果 | `Command completed successfully`、`pre-upload command completed successfully`、`post-upload command completed successfully`、`Command exited with code N`、`pre-upload command failed: exit code N`、`post-upload command failed: exit code N`、`{label} failed: exit code N` |
-| 上传进度 | `[████████░░░░░░░░░░░░] 42% · 18.0 MB / 43.2 MB · 6.0 MB/s · app.jar`（运行中每 5% 一条）、`[…100%…] · 用时 4.2s`、失败 / 取消行带 `失败` / `已取消` |
+| 上传进度 | `[########------------] 42% · 18.0 MB / 43.2 MB · 6.0 MB/s · app.jar`（运行中每 5% 一条）、`[…100%…] · 用时 4.2s`、失败 / 取消行带 `失败` / `已取消` |
 | 目标结束 | `Finished at: YYYY-MM-DD HH:MM:SS UTC` |
 
 成功 / 失败 / 取消同时会弹出 IDE 通知（如 `Command execution successful: user@host`）。
@@ -464,7 +464,7 @@ v1.3.0 通过 OpenIDEA 的 `[[contributes.runConfigTypes]]` 提供了原版 easy
 - `openidea-plugin` CLI 仅以 Linux x64 二进制在 Debian 12 容器内运行（本机 Windows 没有独立 CLI 安装）；`check` 与签名打包已通过，但未执行 `openidea-plugin link`，也未在 IDE 中点测 linked 模式。
 - 本机装有 OpenIDEA 0.1.62（数据目录 `%APPDATA%\ai.l0ng.openidea`）；v1.1.0 已通过 GUI 实际安装并运行了上传任务（见上表），后续版本（包括 id 改为 `moyisuosheng.easy-deploy` 的 v1.4.0 / v1.5.2 签名包）尚未重新安装验证。`plugin.toml` 的字段、能力、设置 schema、菜单/状态栏命令引用、`runConfigTypes` 声明是参照 IDE 0.1.62 源码规则（`ui_points.rs`、`manifest.rs`、`runConfigForm.tsx` 等）逐项核对的；运行配置与上传配置弹窗的表单逻辑用无头 Chrome 模拟桥接做了交互测试，但 `openidea.runConfig` 真实宿主桥接、Before launch 与 `prepareCommand` 返回等待命令的完整链路尚未在 IDE 中实际运行。
 - WSL 验证中的 WSL 内命令由用户在 `docker-desktop` 终端执行（本工具环境禁止直接调用 `wsl.exe`）；SSH / SFTP / SCP 均由 Windows OpenSSH 客户端真实发起。`docker-desktop` 是 Docker Desktop 的内部发行版，更新 / 重置 Docker Desktop 可能清掉其中的 sshd 配置与 `/tmp/ceshi`。
-- 尚未通过 IDE 面板验证：Arthas 热更新下载（阿里云 / Maven 网络能力）、部署分组 / 命令任务在 IDE 内的流式日志与通知、导入导出文件对话框、DPAPI 实际加解密（见第 6 节第 10 条）、**v1.3.0 运行配置在 IDE 中的完整链路**（Run/Debug Configurations 对话框渲染、Before launch Maven 任务、`prepareCommand`、Run 控制台日志与退出码、`process:powershell` 等待脚本）、**v1.4.0 上传进度条在 IDE 面板中的实际日志刷新、跨网络大文件探针节奏**以及 **v1.5.0 上传配置前置 / 后置开关的实际执行链路**（包括旧配置迁移与主工具栏图标变化）。建议在 IDE 中的验证顺序：审核权限（确认 `fs.read:~` 与 `process:powershell`）→ 主机（密码 / 记住密码 / 测试连接）→ 命令执行 → 上传配置（编辑弹窗中勾选前置 / 后置“使用本次上传的远端目录作为工作目录”并保存；旧配置重新保存确认开关预填；上传一个 ≥1 MiB 文件观察 `[████…]` 进度条，或上传 `D:\Downloads\…exe`）→ 并行分组 → **运行配置：添加 Easy Deploy 类型 → 添加部署项 → Before launch 添加 Run Maven Goal（如 `clean package`）→ Run 并检查控制台日志与退出码** → 导出 / 导入 → 热更新。
+- 尚未通过 IDE 面板验证：Arthas 热更新下载（阿里云 / Maven 网络能力）、部署分组 / 命令任务在 IDE 内的流式日志与通知、导入导出文件对话框、DPAPI 实际加解密（见第 6 节第 10 条）、**v1.3.0 运行配置在 IDE 中的完整链路**（Run/Debug Configurations 对话框渲染、Before launch Maven 任务、`prepareCommand`、Run 控制台日志与退出码、`process:powershell` 等待脚本）、**v1.4.0 上传进度条在 IDE 面板中的实际日志刷新、跨网络大文件探针节奏**以及 **v1.5.0 上传配置前置 / 后置开关的实际执行链路**（包括旧配置迁移与主工具栏图标变化）。建议在 IDE 中的验证顺序：审核权限（确认 `fs.read:~` 与 `process:powershell`）→ 主机（密码 / 记住密码 / 测试连接）→ 命令执行 → 上传配置（编辑弹窗中勾选前置 / 后置“使用本次上传的远端目录作为工作目录”并保存；旧配置重新保存确认开关预填；上传一个 ≥1 MiB 文件观察 `[########------------]` 进度条，或上传 `D:\Downloads\…exe`）→ 并行分组 → **运行配置：添加 Easy Deploy 类型 → 添加部署项 → Before launch 添加 Run Maven Goal（如 `clean package`）→ Run 并检查控制台日志与退出码** → 导出 / 导入 → 热更新。
 - 插件市场上架：已提交注册表 PR（见 §8.1），v1.5.2 发布后会追加为同一 PR 的 `[[versions]]` 条目；需等待 `l0ng-ai/openidea-plugins` 维护者审核合并后才会出现在 设置 → 插件 → Available 中。
 
 ---
