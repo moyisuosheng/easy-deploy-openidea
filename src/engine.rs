@@ -1173,7 +1173,8 @@ impl EasyDeploy {
         if let Some(pre_id) = profile.pre_command_id {
             match self.cfg.command(pre_id) {
                 Some(cmd) => {
-                    let line = cmd.generate_cmd_line(upload_command_dir(cmd, upload_dir, profile.use_upload_path));
+                    let dir = if profile.pre_uses_upload_path(cmd) { upload_dir } else { None };
+                    let line = cmd.generate_cmd_line(dir);
                     steps.push(Step::Exec {
                         host_id: server.id,
                         command: line,
@@ -1203,7 +1204,8 @@ impl EasyDeploy {
         if let Some(post_id) = profile.effective_post_command_id() {
             match self.cfg.command(post_id) {
                 Some(cmd) => {
-                    let line = cmd.generate_cmd_line(upload_command_dir(cmd, upload_dir, profile.use_upload_path));
+                    let dir = if profile.post_uses_upload_path(cmd) { upload_dir } else { None };
+                    let line = cmd.generate_cmd_line(dir);
                     steps.push(Step::Exec {
                         host_id: server.id,
                         command: line,
@@ -2294,16 +2296,6 @@ pub fn update_status_item(running: usize) {
     );
 }
 
-/// Working directory override for a pre/post-upload command: the command's own
-/// `useUploadPath` switch decides; `legacy_profile_switch` keeps profiles
-/// saved by older versions (or easy-deploy) working until they are re-saved.
-fn upload_command_dir<'a>(cmd: &Command, upload_dir: Option<&'a str>, legacy_profile_switch: bool) -> Option<&'a str> {
-    match upload_dir {
-        Some(dir) if cmd.use_upload_path || legacy_profile_switch => Some(dir),
-        _ => None,
-    }
-}
-
 /// An empty but valid copy of a [`Command`] (used when the web view sends
 /// partial payloads).
 pub fn blank_command() -> Command {
@@ -2372,20 +2364,6 @@ mod tests {
         assert!(sftp_noise(true, "err", "Connected to 192.0.2.10."));
         assert!(!sftp_noise(true, "err", "remote open(\"/x\"): No such file or directory"));
         assert!(!sftp_noise(false, "out", "sftp> put a b"));
-    }
-
-    #[test]
-    fn upload_dir_follows_the_command_switch_and_legacy_profile_switch() {
-        let mut cmd = Command::default();
-        // Default: neither the command nor a legacy profile overrides the working directory.
-        assert_eq!(upload_command_dir(&cmd, Some("/opt/app"), false), None);
-        // Legacy profile-level switch (old configs / easy-deploy imports) still applies.
-        assert_eq!(upload_command_dir(&cmd, Some("/opt/app"), true), Some("/opt/app"));
-        // Per-command switch, the new home of the option.
-        cmd.use_upload_path = true;
-        assert_eq!(upload_command_dir(&cmd, Some("/opt/app"), false), Some("/opt/app"));
-        // An empty upload location never produces an override.
-        assert_eq!(upload_command_dir(&cmd, None, true), None);
     }
 
     #[test]

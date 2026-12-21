@@ -1,6 +1,6 @@
 id = "moyisuosheng.easy-deploy"
 name = "Easy Deploy"
-version = "1.4.0"
+version = "1.5.0"
 description = "One-click SSH deployment for OpenIDEA: host book with proxy chains, reusable commands, upload profiles (SFTP/SCP, regex entries, exclude suffixes, pre/post commands), parallel deploy groups, SFTP panel, encrypted import/export and Arthas hot reload — a functional counterpart of the easy-deploy IntelliJ plugin, driven by your system OpenSSH client."
 authors = ["moyisuosheng"]
 license = "MIT"
@@ -8,6 +8,14 @@ homepage = "https://github.com/moyisuosheng/easy-deploy-openidea"
 categories = ["tools"]
 icon = "icons/easy-deploy.svg"
 change-notes = """
+1.5.0 — upload-profile working-directory switches. The useUploadPath option moved from the command
+editor back to the upload profile and is now split into two independent switches: the pre-upload
+command uses the upload directory (preUseUploadPath) and the post-upload command uses the upload
+directory (postUseUploadPath), so each hook chooses its working directory separately. Legacy
+configurations and exports (profile-level or command-level useUploadPath) keep working and are
+migrated to the new fields when the profile is saved. Also removes the duplicate Easy Deploy
+"Open Panel" button from the main toolbar; the right-side tool window button and the "Deploy
+Default Group" toolbar action remain.
 1.4.0 — first public release. Text progress bars for file uploads: every SFTP/SCP transfer step now logs a bar
 (`[████████░░░░░░░░░░░░] 42% · 18.0 MB / 43.2 MB · 6.0 MB/s`): large files (>= 1 MiB) get their own
 step and their remote size is polled by short-lived sftp probes, so the bar and the task row's
@@ -176,10 +184,6 @@ category = "Easy Deploy"
 [[contributes.menus]]
 menu = "mainToolbar"
 command = "deploy-default"
-
-[[contributes.menus]]
-menu = "mainToolbar"
-command = "open-panel"
 
 [[contributes.menus]]
 menu = "tools"

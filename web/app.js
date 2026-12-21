@@ -822,10 +822,12 @@
         } else {
           list.forEach(function (p) {
             var files = (p.file || '').split('\n').filter(function (l) { return l.trim(); });
+            var sw = profileSwitches(p);
             html += '<div class="card">' +
               '<div class="row wrap gap4"><span class="card-title">' + esc(p.name) + '</span>' +
                 (p.isSelected ? '<span class="badge tag">常用</span>' : '') +
-                (p.useUploadPath ? '<span class="badge">使用上传目录</span>' : '') +
+                (sw.pre ? '<span class="badge" title="前置命令使用本次上传的远端目录作为工作目录">前置：上传目录</span>' : '') +
+                (sw.post ? '<span class="badge" title="后置命令使用本次上传的远端目录作为工作目录">后置：上传目录</span>' : '') +
               '</div>' +
               '<div class="card-sub">远端目录：<span class="mono">' + esc(p.location) + '</span> · ' + files.length + ' 个条目' +
                 (p.exclude ? ' · 排除：<span class="mono">' + esc(p.exclude) + '</span>' : '') + '</div>' +
@@ -849,6 +851,45 @@
   // Working copy of the profile being edited (the list editor mutates it).
   var profileDraft = null;
 
+  function profilePostId(p) {
+    if (!p) return null;
+    if ((p.preCommandId === null || p.preCommandId === undefined) &&
+        (p.postCommandId === null || p.postCommandId === undefined)) {
+      return p.commandId || null;
+    }
+    return p.postCommandId || null;
+  }
+
+  // Effective "use the upload directory as working directory" flag for a hook.
+  // Explicit preUseUploadPath / postUseUploadPath win; otherwise the legacy
+  // profile switch (<=1.2 / easy-deploy) and command switch (1.3–1.4) apply.
+  function profileUsesUploadPath(p, which, cmdId) {
+    if (!p) return false;
+    var explicit = which === 'pre' ? p.preUseUploadPath : p.postUseUploadPath;
+    if (explicit === true || explicit === false) return explicit;
+    var c = cmdId ? commandById(cmdId) : null;
+    return !!(p.useUploadPath || (c && c.useUploadPath));
+  }
+
+  function profileHasLegacySwitch(p, which, cmdId) {
+    if (!p) return false;
+    var explicit = which === 'pre' ? p.preUseUploadPath : p.postUseUploadPath;
+    if (explicit === true || explicit === false) return false;
+    var c = cmdId ? commandById(cmdId) : null;
+    return !!(p.useUploadPath || (c && c.useUploadPath));
+  }
+
+  function profileSwitches(p) {
+    if (!p) return { pre: false, post: false, legacy: false };
+    var preId = p.preCommandId || null;
+    var postId = profilePostId(p);
+    return {
+      pre: profileUsesUploadPath(p, 'pre', preId),
+      post: profileUsesUploadPath(p, 'post', postId),
+      legacy: profileHasLegacySwitch(p, 'pre', preId) || profileHasLegacySwitch(p, 'post', postId)
+    };
+  }
+
   function parseFileEntries(file) {
     var out = [];
     String(file || '').split('\n').forEach(function (raw) {
@@ -866,15 +907,20 @@
     var isNew = !profile;
     var p = profile ? JSON.parse(JSON.stringify(profile)) : {
       id: 0, uid: '', name: '', sshId: hostId, file: '', exclude: '', location: '',
-      commandId: null, preCommandId: null, postCommandId: null, useUploadPath: false, isSelected: false
+      commandId: null, preCommandId: null, postCommandId: null, useUploadPath: false,
+      preUseUploadPath: null, postUseUploadPath: null, isSelected: false
     };
     if (isNew) p.sshId = hostId;
+    var preId = p.preCommandId || null;
+    var postId = profilePostId(p);
     profileDraft = {
       base: p,
       hostId: p.sshId,
       entries: parseFileEntries(p.file),
-      pre: p.preCommandId || null,
-      post: (p.preCommandId === null || p.preCommandId === undefined) && (p.postCommandId === null || p.postCommandId === undefined) ? (p.commandId || null) : (p.postCommandId || null)
+      pre: preId,
+      post: postId,
+      preUse: profileUsesUploadPath(p, 'pre', preId),
+      postUse: profileUsesUploadPath(p, 'post', postId)
     };
     showOrUpdateModal('profile-editor', {
       title: isNew ? '新建上传配置' : ('编辑上传配置 — ' + p.name),
@@ -924,11 +970,15 @@
       '</div>' +
       '<div class="field"><span class="lbl">排除的文件后缀（用 ; 分隔）</span><input id="pe-exclude" type="text" value="' + esc(p.exclude) + '" placeholder="*.log;*.iml;*.tmp"></div>' +
       '<div class="grid2">' +
-        '<div class="field"><span class="lbl">前置命令（上传前同步执行，失败则中止）</span><select id="pe-pre">' + cmdOptions(d.pre) + '</select></div>' +
-        '<div class="field"><span class="lbl">后置命令（上传成功后执行）</span><select id="pe-post">' + cmdOptions(d.post) + '</select></div>' +
+        '<div class="field"><span class="lbl">前置命令（上传前同步执行，失败则中止）</span><select id="pe-pre" data-change="pe-cmd">' + cmdOptions(d.pre) + '</select>' +
+          '<label class="check-line mt4" title="勾选后，前置命令忽略自身工作目录，改用本配置的远端目录（Location）"><input type="checkbox" id="pe-pre-usepath"' + (d.preUse ? ' checked' : '') + (d.pre ? '' : ' disabled') + '> 使用本次上传的远端目录作为工作目录</label></div>' +
+        '<div class="field"><span class="lbl">后置命令（上传成功后执行）</span><select id="pe-post" data-change="pe-cmd">' + cmdOptions(d.post) + '</select>' +
+          '<label class="check-line mt4" title="勾选后，后置命令忽略自身工作目录，改用本配置的远端目录（Location）"><input type="checkbox" id="pe-post-usepath"' + (d.postUse ? ' checked' : '') + (d.post ? '' : ' disabled') + '> 使用本次上传的远端目录作为工作目录</label></div>' +
       '</div>' +
-      '<div class="row wrap">' +
-        (p.useUploadPath ? '<span class="hint-box" style="margin:0">此配置来自旧版：原先启用了 useUploadPath。该开关已移到“命令”中（命令编辑 → 使用上传目标远端目录作为工作目录）；保存本配置后会清除旧的 useUploadPath，请按需在前置/后置命令中勾选。</span>' : '') +
+      '<span class="hint">两个开关分别控制前置命令、后置命令的工作目录：勾选后按 <span class="mono">cd 远端目录; 命令内容</span> 执行，忽略命令自身配置的工作目录；未勾选时使用命令自己的工作目录。未选择对应命令时开关不可用。</span>' +
+      '<div class="row wrap mt4">' +
+        (profileHasLegacySwitch(p, 'pre', d.pre) || profileHasLegacySwitch(p, 'post', d.post)
+          ? '<span class="hint-box" style="margin:0">此配置来自旧版（useUploadPath）：上方开关已按旧值预填，保存后会迁移为前置 / 后置两个独立开关。</span>' : '') +
         '<label class="check-line"><input type="checkbox" id="pe-selected"' + (p.isSelected ? ' checked' : '') + '> 标记为常用配置</label>' +
       '</div>';
   }
@@ -948,6 +998,10 @@
     var postV = $('#pe-post', body).value;
     d.pre = preV ? parseInt(preV, 10) : null;
     d.post = postV ? parseInt(postV, 10) : null;
+    var preUseEl = $('#pe-pre-usepath', body);
+    var postUseEl = $('#pe-post-usepath', body);
+    d.preUse = d.pre ? !!(preUseEl && preUseEl.checked) : false;
+    d.postUse = d.post ? !!(postUseEl && postUseEl.checked) : false;
     $$('[data-model="pe-path"]', body).forEach(function (inp) {
       var i = parseInt(inp.getAttribute('data-index'), 10);
       if (d.entries[i]) d.entries[i].path = inp.value.trim();
@@ -983,8 +1037,10 @@
       commandId: null,
       preCommandId: d.pre,
       postCommandId: d.post,
-      // The switch now lives on each Command; saving clears any legacy value.
+      // One switch per hook lives on the upload profile; clear the legacy field.
       useUploadPath: false,
+      preUseUploadPath: d.pre ? !!d.preUse : false,
+      postUseUploadPath: d.post ? !!d.postUse : false,
       isSelected: !!d.base.isSelected
     };
     try {
@@ -1013,8 +1069,7 @@
           var owner = isShared ? ('<span class="badge" title="共享自其他主机">共享自 ' + esc(hostLabel(c.sshId)) + '</span>') : '';
           return '<div class="card">' +
             '<div class="row wrap gap4"><span class="card-title">' + esc(c.title) + '</span>' + owner +
-              (c.sharable && !isShared ? '<span class="badge ok">共享</span>' : '') +
-              (c.useUploadPath ? '<span class="badge" title="作为上传的前置/后置命令时，工作目录改用本次上传的远端目录">使用上传目录</span>' : '') + '</div>' +
+              (c.sharable && !isShared ? '<span class="badge ok">共享</span>' : '') + '</div>' +
             '<div class="card-sub">工作目录：<span class="mono">' + esc(c.dir) + '</span></div>' +
             '<div class="card-sub mono">' + esc(c.content) + '</div>' +
             '<div class="card-actions">' +
@@ -1062,8 +1117,7 @@
           '<div class="field"><span class="lbl">工作目录 *</span><input id="ce-dir" type="text" value="' + esc(c.dir) + '" placeholder="/opt/app/order-service"></div>' +
           '<div class="field"><span class="lbl">Shell 内容 *</span><textarea id="ce-content" rows="4" placeholder="sh restart.sh">' + esc(c.content) + '</textarea></div>' +
           '<label class="check-line"><input type="checkbox" id="ce-sharable"' + (c.sharable ? ' checked' : '') + '> 共享给其他主机（其他主机也可以执行这条命令）</label>' +
-          '<label class="check-line" title="仅当这条命令被上传配置选作前置或后置命令时生效"><input type="checkbox" id="ce-usepath"' + (c.useUploadPath ? ' checked' : '') + '> 使用上传目标远端目录作为工作目录（useUploadPath，仅作为上传前置/后置命令时生效）</label>' +
-          '<span class="hint">勾选后，这条命令作为上传配置的“前置命令 / 后置命令”执行时，会忽略上面的固定工作目录，改为本次上传配置的远端目录（Location）；同一主机上的其他命令不受影响。</span>';
+          '<span class="hint">命令始终在主机上按“工作目录 + Shell 内容”执行。如果希望某条命令作为上传配置的前置 / 后置命令时改用本次上传的远端目录作为工作目录，请在“上传配置”编辑弹窗里勾选对应的开关。</span>';
       },
       footer: function (foot) {
         foot.innerHTML = '<button class="btn" data-act="modal-close">取消</button><button class="btn primary" data-act="cmd-save">保存命令</button>';
@@ -1083,7 +1137,9 @@
       dir: $('#ce-dir', body).value.trim(),
       content: $('#ce-content', body).value,
       sharable: $('#ce-sharable', body).checked,
-      useUploadPath: $('#ce-usepath', body).checked
+      // Hidden legacy field: keep an existing command's value so old profiles
+      // that still rely on it keep working; new commands start with false.
+      useUploadPath: existing ? !!existing.useUploadPath : false
     };
     if (!cmd.title) { toast('请填写命令标题。', 'warn'); return; }
     if (!cmd.dir) { toast('请填写工作目录。', 'warn'); return; }
@@ -2503,6 +2559,10 @@
   // Change handlers for <select data-change="...">
   var CHANGES = {
     'host-tag-filter': function (el) { S.hostFilter.tag = el.value; renderHosts(); },
+    'pe-cmd': function () {
+      syncProfileDraftFromDom();
+      refreshProfileEditor();
+    },
     'sftp-host': function (el) {
       var id = parseInt(el.value, 10);
       S.sftp.hostId = id;

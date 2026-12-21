@@ -152,10 +152,9 @@ pub struct Command {
     pub content: String,
     #[serde(deserialize_with = "null_or_bool")]
     pub sharable: bool,
-    /// When this command runs as an upload profile's pre- or post-upload
-    /// command, use the profile's remote upload directory (Location) as the
-    /// working directory instead of `dir`. Kept per command so each hook can
-    /// decide for itself.
+    /// Legacy per-command switch (v1.3.0–v1.4.0): kept so configurations and
+    /// exports from those versions keep working. The switch now lives on the
+    /// upload profile (`preUseUploadPath` / `postUseUploadPath`).
     #[serde(deserialize_with = "null_or_bool")]
     pub use_upload_path: bool,
 }
@@ -204,13 +203,37 @@ pub struct UploadProfile {
     pub command_id: Option<i32>,
     pub pre_command_id: Option<i32>,
     pub post_command_id: Option<i32>,
+    /// Legacy single switch kept for configurations saved by older versions
+    /// (and by easy-deploy): `true` makes both hooks use the upload directory
+    /// unless the explicit per-hook switches below are set.
     #[serde(deserialize_with = "null_or_bool")]
     pub use_upload_path: bool,
+    /// Pre-upload hook: use the profile's remote directory (Location) as the
+    /// working directory instead of the command's own `dir`. `None` (field
+    /// absent / null) keeps the legacy fallback; `Some(false)` turns it off.
+    pub pre_use_upload_path: Option<bool>,
+    /// Post-upload hook: same as [`Self::pre_use_upload_path`], for the
+    /// post-upload command.
+    pub post_use_upload_path: Option<bool>,
     #[serde(deserialize_with = "null_or_bool")]
     pub is_selected: bool,
 }
 
 impl UploadProfile {
+    /// Whether the pre-upload command should run in the profile's remote
+    /// Location. An explicit `preUseUploadPath` wins; otherwise the legacy
+    /// profile-level `useUploadPath` or the command's legacy flag applies.
+    pub fn pre_uses_upload_path(&self, cmd: &Command) -> bool {
+        self.pre_use_upload_path.unwrap_or(self.use_upload_path || cmd.use_upload_path)
+    }
+
+    /// Whether the post-upload command should run in the profile's remote
+    /// Location. An explicit `postUseUploadPath` wins; otherwise the legacy
+    /// profile-level `useUploadPath` or the command's legacy flag applies.
+    pub fn post_uses_upload_path(&self, cmd: &Command) -> bool {
+        self.post_use_upload_path.unwrap_or(self.use_upload_path || cmd.use_upload_path)
+    }
+
     /// The post command to execute, taking the legacy `commandId` field into
     /// account exactly like easy-deploy does.
     pub fn effective_post_command_id(&self) -> Option<i32> {
@@ -1198,6 +1221,58 @@ mod tests {
     }
 
     #[test]
+    fn upload_path_switches_are_independent_and_honor_legacy_flags() {
+        let mut cmd = Command::default();
+        let mut p = UploadProfile::default();
+        assert!(!p.pre_uses_upload_path(&cmd));
+        assert!(!p.post_uses_upload_path(&cmd));
+        // Explicit switches are independent.
+        p.pre_use_upload_path = Some(true);
+        assert!(p.pre_uses_upload_path(&cmd));
+        assert!(!p.post_uses_upload_path(&cmd));
+        p.pre_use_upload_path = Some(false);
+        p.post_use_upload_path = Some(true);
+        assert!(!p.pre_uses_upload_path(&cmd));
+        assert!(p.post_uses_upload_path(&cmd));
+        // Explicit false turns a hook off even when legacy flags are set.
+        p.use_upload_path = true;
+        cmd.use_upload_path = true;
+        assert!(!p.pre_uses_upload_path(&cmd));
+        assert!(p.post_uses_upload_path(&cmd));
+        // Without explicit switches the legacy profile / command flags apply.
+        p.pre_use_upload_path = None;
+        p.post_use_upload_path = None;
+        assert!(p.pre_uses_upload_path(&cmd));
+        assert!(p.post_uses_upload_path(&cmd));
+        cmd.use_upload_path = false;
+        assert!(p.pre_uses_upload_path(&cmd));
+        p.use_upload_path = false;
+        assert!(!p.pre_uses_upload_path(&cmd));
+        cmd.use_upload_path = true;
+        assert!(p.post_uses_upload_path(&cmd));
+        assert!(p.pre_uses_upload_path(&cmd));
+    }
+
+    #[test]
+    fn profile_upload_path_switches_roundtrip_and_tolerate_nulls() {
+        let json = r#"{"name":"p","preUseUploadPath":true,"postUseUploadPath":false}"#;
+        let p: UploadProfile = serde_json::from_str(json).unwrap();
+        assert_eq!(p.pre_use_upload_path, Some(true));
+        assert_eq!(p.post_use_upload_path, Some(false));
+        let text = serde_json::to_string(&p).unwrap();
+        assert!(text.contains("\"preUseUploadPath\":true"));
+        assert!(text.contains("\"postUseUploadPath\":false"));
+        // Legacy JSON (fields absent) or explicit nulls mean "not set".
+        let legacy: UploadProfile = serde_json::from_str(r#"{"name":"p","useUploadPath":true}"#).unwrap();
+        assert_eq!(legacy.pre_use_upload_path, None);
+        assert_eq!(legacy.post_use_upload_path, None);
+        let nulls: UploadProfile =
+            serde_json::from_str(r#"{"name":"p","preUseUploadPath":null,"postUseUploadPath":null}"#).unwrap();
+        assert_eq!(nulls.pre_use_upload_path, None);
+        assert_eq!(nulls.post_use_upload_path, None);
+    }
+
+    #[test]
     fn proxy_cycle_is_rejected_and_normalized() {
         let mut cfg = sample_config();
         // make host 1 proxy through host 2, which proxies through host 1
@@ -1305,9 +1380,10 @@ mod tests {
                 "server": {"id": 5, "uid": "u5", "ip": "10.1.1.1", "port": 2222, "username": "app",
                            "password": null, "tag": "Prod", "description": null, "proxy": 99,
                            "authType": 2, "pemPrivateKey": "/keys/id_rsa", "successCommandExitCode": 0},
-                "commands": [{"id": 8, "uid": "c8", "sshId": 5, "title": "t", "dir": "/tmp", "content": "echo hi", "sharable": null}],
+                "commands": [{"id": 8, "uid": "c8", "sshId": 5, "title": "t", "dir": "/tmp", "content": "echo hi", "sharable": null, "useUploadPath": true}],
                 "uploadProfiles": [{"id": 3, "uid": "p3", "name": "p", "sshId": 5, "file": "/tmp/a", "exclude": null,
                                      "location": "/opt", "commandId": 8, "preCommandId": null, "postCommandId": null,
+                                     "preUseUploadPath": null, "postUseUploadPath": false,
                                      "isSelected": null, "useUploadPath": null}]
             }]
         }"#;
@@ -1326,6 +1402,13 @@ mod tests {
         let p = cfg.profile(1).unwrap();
         assert_eq!(p.command_id, Some(1));
         assert_eq!(p.effective_post_command_id(), Some(1));
+        assert_eq!(p.pre_use_upload_path, None);
+        assert_eq!(p.post_use_upload_path, Some(false));
+        let imported_cmd = cfg.command(1).unwrap();
+        // pre: not set -> falls back to the imported command's legacy switch
+        assert!(p.pre_uses_upload_path(imported_cmd));
+        // post: explicit false wins over the legacy command switch
+        assert!(!p.post_uses_upload_path(imported_cmd));
     }
 
     #[test]
