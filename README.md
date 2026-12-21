@@ -99,13 +99,20 @@ easy-deploy-openidea/
 
 **从插件包文件安装（本地 / 离线）**
 
-GitHub Release 提供带发布者签名的 `moyisuosheng.easy-deploy-1.5.0.oiplugin`（签名发布者 `moyisuosheng`）；也可以按 3.3 节自行构建后安装 `dist/moyisuosheng.easy-deploy-1.5.0.oiplugin`：
+GitHub Release 对 v1.5.0 同时提供两种包：
+
+- **签名包** `moyisuosheng.easy-deploy-1.5.0.oiplugin`（发布者 `moyisuosheng` 的 Ed25519 签名，用于市场索引与正式分发）。OpenIDEA 从磁盘安装签名包时会校验发布者是否已登记在市场索引中；在插件注册表 PR 合并前安装会报 `refusing moyisuosheng.easy-deploy: unknown publisher "moyisuosheng"`，合并后才可用。
+- **未签名包** `moyisuosheng.easy-deploy-1.5.0-unsigned.oiplugin`（没有 `SIGNATURE.json`，其余内容与签名包一致）。发布者尚未进入市场索引时，用这个包即可在本地离线安装/测试：安装页会显示“未签名 / unsigned”警告，确认继续即可。
+
+安装步骤：
 
 1. 打开 OpenIDEA，按 `Ctrl+Alt+S` 打开 **设置 → 插件**。
-2. 点插件页右上角的齿轮菜单 → **从插件包文件安装…**（Install Plugin from Package File…），选择 `moyisuosheng.easy-deploy-1.5.0.oiplugin`。
-3. 安装页会列出全部能力与签名信息：官方发布包由发布者 `moyisuosheng` 签名；自行用 `scripts/pack.py` 生成的包为未签名，会显示“未签名 / unsigned”警告，确认继续即可（本地开发包属正常）。
+2. 点插件页右上角的齿轮菜单 → **从插件包文件安装…**（Install Plugin from Package File…），选择要安装的 `.oiplugin` 文件（发布者未上架时选 `moyisuosheng.easy-deploy-1.5.0-unsigned.oiplugin`；自行按 3.3 节构建的未签名包同理）。
+3. 安装页会列出全部能力与签名信息；官方签名包显示发布者 `moyisuosheng`，未签名包显示“未签名 / unsigned”警告，确认继续即可。
 4. 确认权限后安装（授权项同上面的市场安装说明）。
-5. 打开面板：右侧栏的 **Easy Deploy** 工具窗口（`header = none`，面板自带顶栏），或在命令面板（`Ctrl+Shift+A`）执行 `Easy Deploy: Open Panel` / `Easy Deploy: Add Host` / `Easy Deploy: Deploy Default Group`。若没看到面板，在 设置 → 插件 里重载插件或重启 IDE。
+5. 市场审核合并后，建议改为从市场安装/更新（若当前装的是未签名包，切换到签名包时 IDE 会要求确认发布者变更；或等下一个版本发布后更新）。
+
+打开面板：右侧栏的 **Easy Deploy** 工具窗口（`header = none`，面板自带顶栏），或在命令面板（`Ctrl+Shift+A`）执行 `Easy Deploy: Open Panel` / `Easy Deploy: Add Host` / `Easy Deploy: Deploy Default Group`。若没看到面板，在 设置 → 插件 里重载插件或重启 IDE。
 
 说明：
 
@@ -121,10 +128,10 @@ GitHub Release 提供带发布者签名的 `moyisuosheng.easy-deploy-1.5.0.oiplu
 rustup target add wasm32-wasip2
 cargo build --release --target wasm32-wasip2
 cp target/wasm32-wasip2/release/easy_deploy_openidea.wasm dist/plugin.wasm
-python scripts/pack.py
+python scripts/pack.py --out dist/moyisuosheng.easy-deploy-1.5.0-unsigned.oiplugin
 ```
 
-产出未签名的 `dist/moyisuosheng.easy-deploy-1.5.0.oiplugin`。`scripts/pack.py` 会读取 `plugin.toml`，自动收集 `wasm`、`settings.schema.json`、`icons/`、`web/` 整个目录（含视图与 `runConfigTypes` 的页面及其同目录脚本 / 样式）、`locales/*.json`、`README.md`、`LICENSE`，按路径排序写成 Deflate zip（`--out` 可指定其他输出文件）。每次改了代码或静态文件，重新执行上面四步，再在 IDE 里用“从插件包文件安装…”选择新包覆盖安装即可（同 id 同版本会替换已安装版本）。
+产出未签名的 `dist/moyisuosheng.easy-deploy-1.5.0-unsigned.oiplugin`（不指定 `--out` 时默认文件名不带 `-unsigned`，会与签名包同名，注意不要覆盖正式签名包）。`scripts/pack.py` 会读取 `plugin.toml`，自动收集 `wasm`、`settings.schema.json`、`icons/`、`web/` 整个目录（含视图与 `runConfigTypes` 的页面及其同目录脚本 / 样式）、`locales/*.json`、`README.md`、`LICENSE`，按路径排序写成 Deflate zip（`--out` 可指定其他输出文件）。每次改了代码或静态文件，重新执行上面四步，再在 IDE 里用“从插件包文件安装…”选择新包覆盖安装即可（同 id 同版本会替换已安装版本）。
 
 **方式 B：官方 `openidea-plugin` CLI（推荐）**
 
@@ -135,8 +142,8 @@ rustup target add wasm32-wasip2
 cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin --tag v0.1.62
 
 openidea-plugin build                                         # cargo 编译 wasm + 复制到 dist/plugin.wasm + check
-openidea-plugin pack . --out dist/moyisuosheng.easy-deploy-1.5.0.oiplugin   # 先 check，再输出未签名包
-openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.0.oiplugin           # 可选：按安装时的方式解包校验插件包
+openidea-plugin pack . --out dist/moyisuosheng.easy-deploy-1.5.0-unsigned.oiplugin   # 先 check，再输出未签名包
+openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.0-unsigned.oiplugin           # 可选：按安装时的方式解包校验插件包
 ```
 
 - `--tag v0.1.62` 用于对齐本机 IDE 版本（不写则取 `main` 分支最新版）；若本机没有 MSVC/完整构建环境（或不在 Linux 上），用方式 A 即可。
@@ -441,7 +448,7 @@ v1.3.0 通过 OpenIDEA 的 `[[contributes.runConfigTypes]]` 提供了原版 easy
 | 组件校验（`wasmparser 0.262` 作为 dev-dependency） | `dist/plugin.wasm` 通过 `Validator` 校验；组件导出包含世界函数 `activate` / `deactivate` / `run` / `render` / `handle`，以及接口 `openidea:plugin/lifecycle@1.25.0`、`commands@1.25.0`、`event-handler@1.25.0`、`view-provider@1.25.0` |
 | `openidea-plugin check .` 与 `openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.0.oiplugin`（官方 CLI 0.1.62，Linux x64 运行于 Debian 12 容器） | 通过（`ok`）：清单结构、15 个命令、15 个菜单、1 个运行配置类型、1 个视图、设置 schema、组件导出与全部能力均校验通过 |
 | `openidea-plugin pack . --key … --publisher moyisuosheng` | 生成 `dist/moyisuosheng.easy-deploy-1.5.0.oiplugin`（15 个条目：清单与引用的 14 个文件 + `SIGNATURE.json`；约 499 KB / 487 KiB；Ed25519 签名发布者 `moyisuosheng`，公钥 `1pWtPtszPL8iUobj1I5A8RwQfLzZ+9MtzcbIRTqUjws=`）；`zipfile.testzip()` 通过，`plugin.toml` 位于包根目录，所有路径均为安全的相对路径，清单引用的文件全部在包内 |
-| `python scripts/pack.py` | 仍可用于生成未签名的本地开发包（同布局，无 `SIGNATURE.json`；`--out` 可指定输出文件） |
+| `python scripts/pack.py --out dist/moyisuosheng.easy-deploy-1.5.0-unsigned.oiplugin`（以及 `openidea-plugin pack` 不带密钥） | 生成未签名的 `dist/moyisuosheng.easy-deploy-1.5.0-unsigned.oiplugin`（14 个条目，无 `SIGNATURE.json`，约 499 KB）；`openidea-plugin check` 通过（unsigned）；用于发布者尚未进入市场索引时的本地离线安装（签名包在索引登记前会被 IDE 以 `unknown publisher "moyisuosheng"` 拒绝） |
 | 清单与资源静态检查（Python） | `plugin.toml` 可解析；清单引用的 `wasm`、图标、schema、视图与运行配置表单页面均存在；菜单 / 状态栏命令与 `runConfigTypes.prepareCommand` 引用的命令 ID 均已注册；12 项能力均有 `reasons` 且无多余说明；14 个设置键全部在 `src/store.rs` 中被读取；`web/index.html` / `runconfig.html` / `style.css` 无外部 URL；`[[contributes.runConfigTypes]]` 字段按 IDE 0.1.62 `ui_points.rs` 的 `RunConfigTypeDecl` 核对 |
 | 真实 WSL 目标：SSH 密码认证 + askpass | 通过。Windows OpenSSH 9.5p2 连接 `<wsl-ip>:22`（`docker-desktop` 发行版，账号 `<user>`）：`whoami` → `<user>`，`/tmp/ceshi` 存在；用与插件一致格式的 `easydeploy-askpass.cmd`（`SSH_ASKPASS_REQUIRE=force`、不设置 `DISPLAY`、密码只在环境变量）连接成功，`EXIT=0` |
 | 真实 WSL 目标：SFTP stdin 上传 / 下载 | 通过。1 MiB 随机测试文件经 `sftp` 标准输入命令上传到 `/tmp/ceshi/easydeploy-upload-test.bin`（`EXIT=0`），远端 `wc -c` = 1048576、`sha256sum` = 本地 `e9459aeb…597f`；`sftp get` 下载回本地逐字节一致；用 v1.1.0 同款 askpass 脚本再次走 stdin 上传 `askpass-sftp-test.bin` 同样哈希一致（临时文件已清理） |
