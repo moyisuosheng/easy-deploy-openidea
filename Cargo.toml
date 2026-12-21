@@ -1,0 +1,36 @@
+[package]
+name = "easy-deploy-openidea"
+version = "1.4.0"
+edition = "2024"
+authors = ["moyisuosheng"]
+description = "Easy Deploy: SSH deployment, SFTP panel, parallel deploy and Arthas hot reload for OpenIDEA"
+repository = "https://github.com/moyisuosheng/easy-deploy-openidea"
+license = "MIT"
+publish = false
+
+# Standalone plugin crate (built for wasm32-wasip2, not part of the IDE workspace).
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+openidea-plugin = { path = "vendor/openidea-plugin" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+sha1 = "0.10"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc", "block-padding"] }
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
+
+[dev-dependencies]
+# Used only by the host-side test that validates dist/plugin.wasm as a component.
+wasmparser = "0.262"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

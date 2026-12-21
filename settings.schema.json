@@ -1,0 +1,136 @@
+{
+  "properties": {
+    "transferMode": {
+      "type": "string",
+      "title": "Transfer mode",
+      "description": "Protocol used to upload files. SFTP is the default; SCP runs one scp process per remote directory.",
+      "group": "Transfer",
+      "presentation": "segmented",
+      "enum": ["sftp", "scp"],
+      "enumOptions": [
+        { "value": "sftp", "label": "SFTP", "description": "Uploads through an sftp batch script; creates missing directories and supports regex uploads." },
+        { "value": "scp", "label": "SCP", "description": "Uploads with the scp client after creating remote directories with mkdir -p." }
+      ],
+      "default": "sftp"
+    },
+    "parallelism": {
+      "type": "integer",
+      "title": "Parallel uploads per group",
+      "description": "Maximum number of targets of a parallel deploy group that upload at the same time (1–6).",
+      "group": "Transfer",
+      "minimum": 1,
+      "maximum": 6,
+      "step": 1,
+      "default": 4
+    },
+    "sftpShowHidden": {
+      "type": "boolean",
+      "title": "Show hidden files in the SFTP panel",
+      "description": "Show entries whose name starts with a dot in the remote and local panes.",
+      "group": "Transfer",
+      "default": true
+    },
+    "hostKeyPolicy": {
+      "type": "string",
+      "title": "Host key checking",
+      "description": "StrictHostKeyChecking value passed to OpenSSH. 'Accept new' trusts a host the first time it is seen.",
+      "group": "Connection",
+      "presentation": "segmented",
+      "enum": ["accept-new", "strict", "off"],
+      "enumOptions": [
+        { "value": "accept-new", "label": "Accept new", "description": "Automatically add unknown host keys, reject changed ones." },
+        { "value": "strict", "label": "Strict", "description": "Only connect to hosts whose key is already in known_hosts." },
+        { "value": "off", "label": "Off", "description": "Do not check host keys (not recommended)." }
+      ],
+      "default": "accept-new"
+    },
+    "connectTimeout": {
+      "type": "integer",
+      "title": "Connect timeout (seconds)",
+      "description": "ConnectTimeout passed to every ssh, scp and sftp invocation.",
+      "group": "Connection",
+      "minimum": 1,
+      "maximum": 120,
+      "step": 1,
+      "default": 10
+    },
+    "sshKeepalive": {
+      "type": "boolean",
+      "title": "Keep idle connections alive",
+      "description": "Pass ServerAliveInterval/ServerAliveCountMax to OpenSSH so long uploads are not dropped.",
+      "group": "Connection",
+      "default": true
+    },
+    "heartbeatInterval": {
+      "type": "integer",
+      "title": "Keepalive interval (seconds)",
+      "description": "ServerAliveInterval in seconds (5–3600).",
+      "group": "Connection",
+      "minimum": 5,
+      "maximum": 3600,
+      "step": 5,
+      "default": 30,
+      "when": { "key": "sshKeepalive", "equals": true }
+    },
+    "doubleClickAction": {
+      "type": "string",
+      "title": "Double-click on a host",
+      "description": "Action performed when a host row is double-clicked in the Hosts tab.",
+      "group": "Interface",
+      "presentation": "select",
+      "enum": ["sftp", "terminal", "properties", "none"],
+      "enumOptions": [
+        { "value": "sftp", "label": "Open SFTP", "description": "Open the SFTP panel for this host." },
+        { "value": "terminal", "label": "Open terminal", "description": "Open an interactive SSH terminal." },
+        { "value": "properties", "label": "Edit host", "description": "Open the host properties dialog." },
+        { "value": "none", "label": "Do nothing" }
+      ],
+      "default": "sftp"
+    },
+    "confirmBeforeDelete": {
+      "type": "boolean",
+      "title": "Confirm before deleting",
+      "description": "Ask before removing hosts, commands, upload profiles, deploy groups and remote files.",
+      "group": "Interface",
+      "default": true
+    },
+    "historyPathSize": {
+      "type": "integer",
+      "title": "Remembered paths per pane",
+      "description": "How many recent local/remote directories the SFTP panel remembers (0 disables history).",
+      "group": "Interface",
+      "minimum": 0,
+      "maximum": 100,
+      "step": 1,
+      "default": 10
+    },
+    "defaultExportPath": {
+      "type": "string",
+      "title": "Default export file name",
+      "description": "Suggested file name (without directory) for exported configuration files. Leave empty to use EasyDeploy@<version>.json.",
+      "group": "Import & Export",
+      "default": ""
+    },
+    "exportCommands": {
+      "type": "boolean",
+      "title": "Export commands",
+      "description": "Include host commands in exported configuration files.",
+      "group": "Import & Export",
+      "default": true
+    },
+    "exportProfiles": {
+      "type": "boolean",
+      "title": "Export upload profiles",
+      "description": "Include upload profiles in exported configuration files.",
+      "group": "Import & Export",
+      "default": true
+    },
+    "exportTags": {
+      "type": "boolean",
+      "title": "Export server tags",
+      "description": "Include server tags in exported configuration files.",
+      "group": "Import & Export",
+      "default": true
+    }
+  }
+}

@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Easy Deploy</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-title">Easy Deploy</span>
+      <span id="version" class="muted small"></span>
+    </div>
+    <div class="top-actions">
+      <button class="btn primary small" data-act="new-host" title="新增主机">＋ 主机</button>
+      <button class="btn small" data-act="import-open" title="导入加密配置">导入</button>
+      <button class="btn small" data-act="export-open" title="导出加密配置">导出</button>
+      <button class="btn icon small" data-act="settings" title="打开设置">⚙</button>
+      <button class="btn icon small" data-act="refresh" title="刷新">⟳</button>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab" data-act="tab" data-tab="hosts">主机 <span class="count" id="count-hosts"></span></button>
+    <button class="tab" data-act="tab" data-tab="deploy">部署 <span class="count" id="count-groups"></span></button>
+    <button class="tab" data-act="tab" data-tab="sftp">SFTP</button>
+    <button class="tab" data-act="tab" data-tab="hot">热更新</button>
+    <span class="spacer"></span>
+    <span id="sshpass-badge" class="badge" title=""></span>
+  </nav>
+
+  <main id="main">
+    <section id="tab-hosts" class="tab-panel"></section>
+    <section id="tab-deploy" class="tab-panel hidden"></section>
+    <section id="tab-sftp" class="tab-panel hidden"></section>
+    <section id="tab-hot" class="tab-panel hidden"></section>
+  </main>
+
+  <section id="console" class="console">
+    <div class="console-head">
+      <button id="console-toggle" class="btn ghost small" data-act="console-toggle" title="折叠/展开任务面板">▾ 任务</button>
+      <div id="job-chips" class="job-chips"></div>
+      <span class="spacer"></span>
+      <button class="btn ghost small" data-act="clear-jobs" title="清除已完成的任务">清除</button>
+    </div>
+    <div id="console-body" class="console-body">
+      <div id="console-targets" class="targets"></div>
+      <div id="console-log" class="log"></div>
+    </div>
+  </section>
+
+  <div id="toasts" class="toasts"></div>
+  <div id="modal-root"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

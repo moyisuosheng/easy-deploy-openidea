@@ -1,0 +1,2666 @@
+/* Easy Deploy web panel. Plain ES2017+, no external dependencies.
+ * Talks to the Rust side with JSON messages: {op, rid, ...} -> {op:'reply', id, ok, data|error}
+ * and receives pushed events: job / job-lines / job-done / op-log. */
+(function () {
+  'use strict';
+
+  var api = window.openidea || {};
+  var HAS_API = typeof api.postMessage === 'function';
+
+  // ---------------------------------------------------------------------
+  // Utilities
+  // ---------------------------------------------------------------------
+
+  function $(sel, root) { return (root || document).querySelector(sel); }
+  function $$(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+
+  function esc(s) {
+    return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function nowSec() { return Math.floor(Date.now() / 1000); }
+
+  function fmtTime(ts) {
+    if (!ts) return '';
+    var d = new Date(ts * 1000);
+    function p(n) { return n < 10 ? '0' + n : '' + n; }
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
+  function fmtDateTime(ts) {
+    if (!ts) return '—';
+    var d = new Date(ts * 1000);
+    function p(n) { return n < 10 ? '0' + n : '' + n; }
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+  }
+
+  function fmtSize(n) {
+    if (n === undefined || n === null) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+    return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  }
+
+  function b64ToBytes(b64) {
+    var bin = atob(b64);
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function bytesToB64(bytes) {
+    var s = '';
+    var chunk = 0x8000;
+    for (var i = 0; i < bytes.length; i += chunk) {
+      s += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + chunk, bytes.length)));
+    }
+    return btoa(s);
+  }
+
+  function joinRemote(dir, name) {
+    if (!name) return dir || '';
+    if (name.charAt(0) === '/') return name;
+    var d = String(dir || '').replace(/\/+$/, '');
+    if (!d) return name;
+    return d + '/' + name;
+  }
+
+  var STATUS_TEXT = { pending: '等待', running: '运行中', success: '成功', failed: '失败', cancelled: '已取消', skipped: '已跳过' };
+
+  function statusBadge(st) {
+    var cls = st === 'success' ? 'ok' : st === 'failed' ? 'err' : st === 'cancelled' ? 'warn' : st === 'running' ? 'run' : '';
+    return '<span class="badge ' + cls + '">' + esc(STATUS_TEXT[st] || st) + '</span>';
+  }
+
+  // ---------------------------------------------------------------------
+  // State
+  // ---------------------------------------------------------------------
+
+  var S = {
+    state: null,
+    tab: 'hosts',
+    jobs: new Map(),
+    jobOrder: [],
+    selectedJob: null,
+    selectedTarget: null,
+    logs: new Map(),
+    opLog: [],
+    pending: new Map(),
+    seq: 0,
+    sftp: {
+      hostId: null,
+      lastRemote: {},
+      historyInit: false,
+      remoteHistory: [],
+      localHistory: [],
+      remote: { path: '', parent: undefined, entries: [], selected: new Set(), loading: false, error: '', loaded: false },
+      local: { path: '', parent: undefined, entries: [], roots: [], selected: new Set(), loading: false, error: '', loaded: false, isRoots: false }
+    },
+    hot: { hostId: null, env: null, loading: false, busy: '', selectedPid: null, selectedPort: null, classes: [], classesFor: '', selectedClass: null, log: [] },
+    hostFilter: { tag: '', search: '' },
+    consoleCollapsed: false,
+    importData: null,
+    ui: { busy: '' }
+  };
+
+  function hostById(id) {
+    if (!S.state) return null;
+    return (S.state.config.sshServers || []).find(function (h) { return h.id === id; }) || null;
+  }
+  function commandById(id) {
+    if (!S.state) return null;
+    return (S.state.config.commands || []).find(function (c) { return c.id === id; }) || null;
+  }
+  function profileById(id) {
+    if (!S.state) return null;
+    return (S.state.config.uploadProfiles || []).find(function (p) { return p.id === id; }) || null;
+  }
+  function groupById(id) {
+    if (!S.state) return null;
+    return (S.state.config.deployGroups || []).find(function (g) { return g.id === id; }) || null;
+  }
+  function hostLabel(id) {
+    var h = hostById(id);
+    return h ? (h.username + '@' + h.ip + ':' + h.port) : ('主机 #' + id);
+  }
+  function hostTitle(h) {
+    if (!h) return '（未知主机）';
+    var base = h.username + '@' + h.ip + ':' + h.port;
+    return h.description ? (base + ' (' + h.description + ')') : base;
+  }
+  function profilesOfHost(hostId) {
+    return (S.state.config.uploadProfiles || []).filter(function (p) { return p.sshId === hostId; });
+  }
+
+  // ---------------------------------------------------------------------
+  // RPC + incoming events
+  // ---------------------------------------------------------------------
+
+  function rpc(op, payload, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      if (!HAS_API) { reject({ message: '当前环境缺少 OpenIDEA 桥接接口（window.openidea）。', code: 'bridge' }); return; }
+      var rid = ++S.seq;
+      var timer = setTimeout(function () {
+        if (S.pending.delete(rid)) reject({ message: '操作超时（' + op + '），请检查网络或重试。', code: 'timeout' });
+      }, timeoutMs || 45000);
+      S.pending.set(rid, {
+        resolve: function (d) { clearTimeout(timer); resolve(d); },
+        reject: function (e) { clearTimeout(timer); reject(e); }
+      });
+      try {
+        api.postMessage(JSON.stringify(Object.assign({ op: op, rid: rid }, payload || {})));
+      } catch (e) {
+        clearTimeout(timer);
+        S.pending.delete(rid);
+        reject({ message: String(e), code: 'bridge' });
+      }
+    });
+  }
+
+  if (api.onMessage) {
+    api.onMessage(function (text) {
+      var msg;
+      try { msg = JSON.parse(text); } catch (e) { return; }
+      switch (msg.op) {
+        case 'reply': {
+          var p = S.pending.get(msg.id);
+          if (!p) return;
+          S.pending.delete(msg.id);
+          if (msg.ok) p.resolve(msg.data);
+          else p.reject(msg.error || { message: '未知错误', code: 'unknown' });
+          break;
+        }
+        case 'job': onJobUpdate(msg.job); break;
+        case 'job-lines': onJobLines(msg.jobId, msg.targetId, msg.lines || []); break;
+        case 'job-done': onJobDone(msg); break;
+        case 'op-log': pushOpLog(msg.line); break;
+        default: break;
+      }
+    });
+  }
+
+  function pushOpLog(line) {
+    if (!line) return;
+    S.opLog.push(line);
+    if (S.opLog.length > 400) S.opLog.splice(0, S.opLog.length - 400);
+    if (S.selectedJob === 0) renderConsoleLog(false);
+  }
+
+  // ---------------------------------------------------------------------
+  // Toasts, modals, prompts
+  // ---------------------------------------------------------------------
+
+  function toast(text, kind, ms) {
+    var box = $('#toasts');
+    var t = document.createElement('div');
+    t.className = 'toast ' + (kind || '');
+    t.textContent = text;
+    box.appendChild(t);
+    while (box.children.length > 5) box.removeChild(box.firstChild);
+    setTimeout(function () { if (t.parentNode) t.parentNode.removeChild(t); }, ms || (kind === 'error' ? 5200 : 3200));
+  }
+
+  var modalStack = [];
+  function topModal() { return modalStack.length ? modalStack[modalStack.length - 1] : null; }
+
+  function openModal(opts, modalKey) {
+    var overlay = document.createElement('div');
+    overlay.className = 'overlay';
+    var box = document.createElement('div');
+    box.className = 'modal ' + (opts.size || '');
+    var head = document.createElement('div');
+    head.className = 'modal-head';
+    var titleEl = document.createElement('div');
+    titleEl.className = 'm-title';
+    titleEl.textContent = opts.title || '';
+    var closeBtn = document.createElement('button');
+    closeBtn.className = 'btn ghost icon small';
+    closeBtn.textContent = '✕';
+    closeBtn.title = '关闭';
+    head.appendChild(titleEl);
+    head.appendChild(closeBtn);
+    var body = document.createElement('div');
+    body.className = 'modal-body';
+    var foot = document.createElement('div');
+    foot.className = 'modal-foot';
+    box.appendChild(head); box.appendChild(body); box.appendChild(foot);
+    overlay.appendChild(box);
+    var modal = {
+      key: modalKey || opts.key || null,
+      opts: opts,
+      overlay: overlay, box: box, body: body, foot: foot, titleEl: titleEl,
+      closed: false,
+      rerender: null,
+      close: function (result) {
+        if (modal.closed) return;
+        modal.closed = true;
+        var idx = modalStack.indexOf(modal);
+        if (idx >= 0) modalStack.splice(idx, 1);
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        if (opts.onClose) { try { opts.onClose(result); } catch (e) { /* ignore */ } }
+      },
+      setTitle: function (t) { titleEl.textContent = t; }
+    };
+    closeBtn.onclick = function () { modal.close(); };
+    if (!opts.sticky) {
+      overlay.addEventListener('mousedown', function (e) { if (e.target === overlay) modal.close(); });
+    }
+    modalStack.push(modal);
+    $('#modal-root').appendChild(overlay);
+    opts.render && opts.render(body, modal);
+    if (opts.footer) opts.footer(foot, modal);
+    else foot.classList.add('hidden');
+    if (opts.focus !== false) {
+      setTimeout(function () {
+        if (modal.closed) return;
+        var fi = body.querySelector('input:not([type=checkbox]):not([type=radio]):not([type=hidden]), textarea, select');
+        if (fi) { try { fi.focus(); } catch (e) { /* ignore */ } }
+      }, 30);
+    }
+    return modal;
+  }
+
+  function showOrUpdateModal(key, opts) {
+    var existing = modalStack.find(function (m) { return m.key === key; });
+    if (existing) {
+      existing.body.innerHTML = '';
+      existing.foot.innerHTML = '';
+      existing.foot.classList.add('hidden');
+      existing.opts = Object.assign({}, existing.opts, opts);
+      if (opts.title) existing.titleEl.textContent = opts.title;
+      opts.render && opts.render(existing.body, existing);
+      if (opts.footer) { existing.foot.classList.remove('hidden'); opts.footer(existing.foot, existing); }
+      return existing;
+    }
+    return openModal(opts, key);
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && modalStack.length) {
+      var m = modalStack[modalStack.length - 1];
+      if (!m.opts.sticky) { e.preventDefault(); m.close(); }
+    }
+  });
+
+  function confirmModal(title, message, okLabel, danger) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var m = openModal({
+        title: title, size: 'narrow', focus: false,
+        onClose: function () { if (!done) resolve(false); },
+        render: function (body) {
+          body.innerHTML = '<div class="confirm-text">' + esc(message) + '</div>';
+        },
+        footer: function (foot, mm) {
+          var cancel = document.createElement('button');
+          cancel.className = 'btn';
+          cancel.textContent = '取消';
+          cancel.onclick = function () { mm.close(); };
+          var ok = document.createElement('button');
+          ok.className = 'btn ' + (danger ? 'danger' : 'primary');
+          ok.textContent = okLabel || '确定';
+          ok.onclick = function () { done = true; resolve(true); mm.close(); };
+          foot.appendChild(cancel); foot.appendChild(ok);
+          setTimeout(function () { try { ok.focus(); } catch (e) { /* ignore */ } }, 30);
+        }
+      });
+      return m;
+    });
+  }
+
+  function promptModal(title, label, value, opts) {
+    opts = opts || {};
+    return new Promise(function (resolve) {
+      var done = false;
+      var inputEl = null;
+      openModal({
+        title: title, size: opts.size || 'narrow',
+        onClose: function () { if (!done) resolve(null); },
+        render: function (body) {
+          var html = '';
+          if (label) html += '<div class="field"><span class="lbl">' + esc(label) + '</span>';
+          if (opts.multiline) {
+            html += '<textarea id="prompt-input" rows="' + (opts.rows || 5) + '" placeholder="' + esc(opts.placeholder || '') + '">' + esc(value || '') + '</textarea>';
+          } else {
+            html += '<input id="prompt-input" type="' + (opts.inputType || 'text') + '" value="' + esc(value || '') + '" placeholder="' + esc(opts.placeholder || '') + '"' + (opts.min !== undefined ? ' min="' + opts.min + '"' : '') + (opts.max !== undefined ? ' max="' + opts.max + '"' : '') + '>';
+          }
+          if (label) html += '</div>';
+          if (opts.hint) html += '<div class="hint">' + esc(opts.hint) + '</div>';
+          if (opts.extraHtml) html += opts.extraHtml;
+          body.innerHTML = html;
+          inputEl = body.querySelector('#prompt-input');
+          if (inputEl) {
+            inputEl.addEventListener('keydown', function (e) {
+              if (e.key === 'Enter' && !opts.multiline) { e.preventDefault(); submit(); }
+            });
+          }
+        },
+        footer: function (foot, mm) {
+          var cancel = document.createElement('button');
+          cancel.className = 'btn';
+          cancel.textContent = '取消';
+          cancel.onclick = function () { mm.close(); };
+          var ok = document.createElement('button');
+          ok.className = 'btn ' + (opts.danger ? 'danger' : 'primary');
+          ok.textContent = opts.okLabel || '确定';
+          ok.onclick = submit;
+          foot.appendChild(cancel); foot.appendChild(ok);
+          function submit() {
+            if (!inputEl) { done = true; resolve(''); mm.close(); return; }
+            var v = inputEl.value;
+            if (opts.validate) {
+              var problem = opts.validate(v);
+              if (problem) { toast(problem, 'warn'); return; }
+            }
+            done = true;
+            resolve(v);
+            mm.close();
+          }
+          setTimeout(function () { try { ok.focus(); } catch (e) { /* ignore */ } }, 30);
+        }
+      });
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Errors + authentication prompts
+  // ---------------------------------------------------------------------
+
+  async function promptAuth(auth, message) {
+    var host = hostById(auth.hostId);
+    if (auth.kind === 'password') {
+      var pw = await promptModal('输入会话密码', (auth.host || hostLabel(auth.hostId)) + ' — SSH 密码', '', {
+        inputType: 'password', okLabel: '使用此密码',
+        hint: message + ' 密码只保存在本次会话的内存中，不会写入磁盘。' + (S.state.savePasswordSupported ? '如需长期保存，请在编辑主机时勾选“记住密码”（DPAPI 加密保存）。' : ''),
+        validate: function (v) { return v ? '' : '请输入密码。'; }
+      });
+      if (pw === null) return false;
+      await rpc('set-secret', { hostId: auth.hostId, password: pw });
+      return true;
+    }
+    if (auth.kind === 'key') {
+      var edit = await confirmModal('私钥路径未配置', message + '\n\n是否现在编辑主机并填写私钥路径？', '编辑主机', false);
+      if (edit) {
+        var h = hostById(auth.hostId);
+        if (h) openHostEditor(h);
+      }
+      return false;
+    }
+    if (auth.kind === 'sshpass' || auth.kind === 'multiple_passwords') {
+      var open = await confirmModal('需要交互式输入密码', message + '\n\n是否改为打开交互式终端，在终端中手动输入密码？', '打开终端', false);
+      if (open) {
+        try {
+          await rpc('terminal', { hostId: auth.hostId });
+          toast('已打开终端，请在终端中输入密码', 'success');
+        } catch (e) { showError(e); }
+      }
+      return false;
+    }
+    return false;
+  }
+
+  function showError(err) {
+    if (!err) return;
+    if (err.cancelled) return;
+    if (err.code === 'auth' && err.auth) {
+      promptAuth(err.auth, err.message).catch(function () { toast(err.message, 'error'); });
+      return;
+    }
+    if (err.code === 'denied') {
+      var m = openModal({
+        title: '缺少权限', size: 'narrow', focus: false,
+        render: function (body) {
+          body.innerHTML = '<div class="hint-box warn">' + esc(err.message) + '</div>' +
+            (err.missingCapability ? '<div class="small muted">缺少的能力：<span class="mono">' + esc(err.missingCapability) + '</span></div>' : '');
+        },
+        footer: function (foot, mm) {
+          var close = document.createElement('button');
+          close.className = 'btn'; close.textContent = '关闭'; close.onclick = function () { mm.close(); };
+          var openBtn = document.createElement('button');
+          openBtn.className = 'btn primary'; openBtn.textContent = '打开权限设置';
+          openBtn.onclick = function () { rpc('open-permissions', {}).catch(function () {}); mm.close(); };
+          foot.appendChild(close); foot.appendChild(openBtn);
+        }
+      });
+      return m;
+    }
+    toast(err.message || ('操作失败（' + (err.code || 'unknown') + '）'), 'error');
+  }
+
+  // Runs an operation; when it fails with an auth prompt, asks for the
+  // credential once and retries.
+  async function withAuth(run) {
+    try {
+      return await run();
+    } catch (err) {
+      if (err && err.code === 'auth' && err.auth) {
+        var ok = false;
+        try { ok = await promptAuth(err.auth, err.message); } catch (e) { ok = false; }
+        if (ok) return await run();
+        var cancelled = { cancelled: true, message: '已取消', code: 'cancelled' };
+        throw cancelled;
+      }
+      throw err;
+    }
+  }
+
+  async function safe(op, payload, timeoutMs) {
+    try {
+      return await rpc(op, payload, timeoutMs);
+    } catch (err) {
+      showError(err);
+      return undefined;
+    }
+  }
+
+  // Mutating call: applies the returned state snapshot automatically.
+  async function mutate(op, payload, timeoutMs) {
+    var data = await rpc(op, payload, timeoutMs);
+    if (data && data.state && data.state.config) applyState(data.state);
+    else if (data && data.config) applyState(data);
+    return data;
+  }
+
+  // ---------------------------------------------------------------------
+  // State application, tabs, pending actions
+  // ---------------------------------------------------------------------
+
+  function applyState(st) {
+    if (!st) return;
+    S.state = st;
+    if (Array.isArray(st.opLog)) S.opLog = st.opLog.slice();
+    if (!S.sftp.historyInit) {
+      S.sftp.historyInit = true;
+      S.sftp.remoteHistory = Array.isArray(st.ui && st.ui.remoteHistory) ? st.ui.remoteHistory.slice() : [];
+      S.sftp.localHistory = Array.isArray(st.ui && st.ui.localHistory) ? st.ui.localHistory.slice() : [];
+    }
+    if (Array.isArray(st.jobs)) {
+      st.jobs.forEach(function (j) {
+        if (!S.jobs.has(j.id)) S.jobOrder.unshift(j.id);
+        S.jobs.set(j.id, Object.assign({}, S.jobs.get(j.id) || {}, j));
+      });
+    }
+    var ver = $('#version');
+    if (ver) ver.textContent = 'v' + (st.version || '');
+    var badge = $('#sshpass-badge');
+    if (badge) {
+      if (st.sshpass) { badge.textContent = 'sshpass 可用'; badge.className = 'badge ok'; badge.title = '密码/口令通过 sshpass 自动输入'; }
+      else if (st.askpass) { badge.textContent = 'askpass 可用'; badge.className = 'badge ok'; badge.title = '密码/口令通过 Windows OpenSSH 内置 askpass 自动输入，无需 sshpass'; }
+      else { badge.textContent = '未检测到 sshpass'; badge.className = 'badge warn'; badge.title = '密码主机无法自动执行：请使用私钥认证，或打开交互式终端手动输入密码'; }
+    }
+    updateTabCounts();
+    renderCurrentTab();
+    renderConsole();
+  }
+
+  function updateTabCounts() {
+    if (!S.state) return;
+    var cfg = S.state.config;
+    var ch = $('#count-hosts'); if (ch) ch.textContent = '(' + (cfg.sshServers || []).length + ')';
+    var cg = $('#count-groups'); if (cg) cg.textContent = '(' + (cfg.deployGroups || []).length + ')';
+  }
+
+  function historyLimit() {
+    var n = S.state && S.state.settings ? S.state.settings.historyPathSize : 10;
+    n = parseInt(n, 10);
+    return isNaN(n) ? 10 : Math.max(0, Math.min(100, n));
+  }
+
+  function rememberPath(kind, path) {
+    path = (path || '').trim();
+    var limit = historyLimit();
+    var key = kind === 'remote' ? 'remoteHistory' : 'localHistory';
+    var list = (S.sftp[key] || []).filter(function (p) { return p !== path; });
+    if (path && limit > 0) list.unshift(path);
+    S.sftp[key] = list.slice(0, limit);
+  }
+
+  function persistUi(partial) {
+    if (!S.state) return;
+    var next = Object.assign({}, S.state.ui || {}, partial);
+    next.remoteHistory = S.sftp.remoteHistory.slice();
+    next.localHistory = S.sftp.localHistory.slice();
+    S.state.ui = next;
+    rpc('save-ui', { prefs: next }).catch(function () {});
+  }
+
+  function setTab(tab, silent) {
+    if (!tab) tab = 'hosts';
+    S.tab = tab;
+    $$('#tabs .tab').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === tab); });
+    $$('#main .tab-panel').forEach(function (p) { p.classList.toggle('hidden', p.id !== 'tab-' + tab); });
+    renderCurrentTab();
+    if (!silent) persistUi({ tab: tab });
+  }
+
+  function renderCurrentTab() {
+    if (!S.state) return;
+    switch (S.tab) {
+      case 'hosts': renderHosts(); break;
+      case 'deploy': renderDeploy(); break;
+      case 'sftp': renderSftp(); break;
+      case 'hot': renderHot(); break;
+      default: break;
+    }
+  }
+
+  async function handlePending(pending) {
+    if (!pending) return;
+    await rpc('consume-pending', {}).catch(function () {});
+    if (pending === 'new-host') openHostEditor(null);
+    else if (pending === 'import') openImportModal();
+    else if (pending === 'export') openExportModal();
+    else if (pending === 'clean') openCleanModal();
+  }
+
+  // ---------------------------------------------------------------------
+  // Hosts tab
+  // ---------------------------------------------------------------------
+
+  function hostRowHtml(h) {
+    var selected = S.state.ui && S.state.ui.selectedHost === h.id;
+    var proxy = h.proxy ? hostById(h.proxy) : null;
+    return '<div class="card host-row clickable' + (selected ? ' selected' : '') + '" data-act="select-host" data-id="' + h.id + '" data-dbl="host">' +
+      '<div class="row wrap gap4">' +
+        '<span class="mono card-title">' + esc(h.username + '@' + h.ip + ':' + h.port) + '</span>' +
+        '<span class="badge tag">' + esc(h.tag || 'Default') + '</span>' +
+        (h.authType === 2 ? '<span class="badge" title="私钥认证">🔑 密钥</span>' : '<span class="badge" title="密码认证">密码</span>') +
+        (proxy ? '<span class="badge" title="通过 ' + esc(proxy.username + '@' + proxy.ip) + ' 代理">⇢ ' + esc(proxy.ip) + '</span>' : '') +
+      '</div>' +
+      '<div class="card-sub">' + esc(h.description || '（无描述）') + '</div>' +
+      '<div class="card-actions">' +
+        '<button class="btn small primary" data-act="upload-picker" data-id="' + h.id + '" title="选择上传配置并上传">上传</button>' +
+        '<button class="btn small" data-act="command-picker" data-id="' + h.id + '" title="查看并执行命令">命令</button>' +
+        '<button class="btn small" data-act="terminal" data-id="' + h.id + '" title="打开交互式终端">终端</button>' +
+        '<button class="btn small" data-act="open-sftp" data-id="' + h.id + '" title="打开 SFTP">SFTP</button>' +
+        '<button class="btn small" data-act="host-menu" data-id="' + h.id + '" title="更多操作">⋯</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderHosts() {
+    var root = $('#tab-hosts');
+    if (!root) return;
+    var cfg = S.state.config;
+    var tags = cfg.serverTags || ['Default'];
+    var hosts = cfg.sshServers || [];
+    var f = S.hostFilter;
+    if (f.tag && tags.indexOf(f.tag) < 0) f.tag = '';
+    var q = (f.search || '').trim().toLowerCase();
+    var list = hosts.filter(function (h) {
+      if (f.tag && h.tag !== f.tag) return false;
+      if (!q) return true;
+      return (h.ip + ' ' + h.username + ' ' + (h.description || '') + ' ' + (h.tag || '')).toLowerCase().indexOf(q) >= 0;
+    });
+    var html = '<div class="toolbar">' +
+      '<select data-change="host-tag-filter" title="按标签筛选">' +
+        '<option value="">全部标签 (' + hosts.length + ')</option>' +
+        tags.map(function (t) {
+          var n = hosts.filter(function (h) { return h.tag === t; }).length;
+          return '<option value="' + esc(t) + '"' + (f.tag === t ? ' selected' : '') + '>' + esc(t) + ' (' + n + ')</option>';
+        }).join('') +
+      '</select>' +
+      '<input type="search" class="grow" data-input="host-search" placeholder="搜索 IP / 用户名 / 描述" value="' + esc(f.search) + '">' +
+      '<button class="btn small" data-act="tags-manage" title="管理标签">标签…</button>' +
+      '<button class="btn small primary" data-act="new-host">＋ 主机</button>' +
+    '</div>';
+    if (!hosts.length) {
+      html += '<div class="empty"><div class="big">🖥️</div><div>还没有配置任何主机</div>' +
+        '<p>添加一台 SSH 主机后，就可以创建命令、上传配置并部署到服务器。</p>' +
+        '<button class="btn primary" data-act="new-host">＋ 添加主机</button>' +
+        ' <button class="btn" data-act="import-open">导入配置</button></div>';
+    } else if (!list.length) {
+      html += '<div class="empty">没有符合筛选条件的主机。<br><button class="btn small mt8" data-act="host-filter-clear">清除筛选</button></div>';
+    } else {
+      html += list.map(hostRowHtml).join('');
+    }
+    root.innerHTML = html;
+  }
+
+  function openHostMenu(hostId) {
+    var h = hostById(hostId);
+    if (!h) return;
+    var pwdCached = (S.state.passwordHosts || []).indexOf(h.id) >= 0;
+    var ppCached = (S.state.passphraseHosts || []).indexOf(h.id) >= 0;
+    var pwdSaved = (S.state.savedPasswordHosts || []).indexOf(h.id) >= 0;
+    var ppSaved = (S.state.savedPassphraseHosts || []).indexOf(h.id) >= 0;
+    var hasSecret = pwdCached || ppCached || pwdSaved || ppSaved;
+    showOrUpdateModal('host-menu', {
+      title: '主机操作 — ' + h.username + '@' + h.ip,
+      size: 'narrow', focus: false,
+      render: function (body) {
+        body.innerHTML = '<div class="action-list">' +
+          '<button class="btn" data-act="host-edit" data-id="' + h.id + '">✎ 编辑主机属性</button>' +
+          '<button class="btn" data-act="command-picker" data-id="' + h.id + '">≡ 管理 / 执行命令</button>' +
+          '<button class="btn" data-act="upload-picker" data-id="' + h.id + '">⇧ 上传配置</button>' +
+          '<button class="btn" data-act="open-sftp" data-id="' + h.id + '">🗂 打开 SFTP</button>' +
+          '<button class="btn" data-act="terminal" data-id="' + h.id + '">▶ 打开终端</button>' +
+          '<button class="btn" data-act="hot-open-host" data-id="' + h.id + '">♨ 打开热更新</button>' +
+          '<button class="btn" data-act="host-test" data-id="' + h.id + '">⟲ 测试连接</button>' +
+          (hasSecret ? '<button class="btn" data-act="host-clear-secret" data-id="' + h.id + '">⌫ 清除密码 / 口令（会话与已保存）</button>' : '') +
+          '<button class="btn danger" data-act="host-delete" data-id="' + h.id + '">🗑 删除主机</button>' +
+        '</div><div class="hint mt8 small muted">删除主机会同时删除它的命令和上传配置，并从部署分组中移除相关条目。</div>';
+      }
+    });
+  }
+
+  function openHostEditor(host) {
+    var isNew = !host;
+    var cfg = S.state.config;
+    var h = host ? JSON.parse(JSON.stringify(host)) : {
+      id: 0, uid: '', ip: '', port: 22, username: '', tag: (cfg.serverTags && cfg.serverTags[0]) || 'Default',
+      description: '', proxy: null, authType: 1, pemPrivateKey: '', successCommandExitCode: 0
+    };
+    var pwdCached = !isNew && (S.state.passwordHosts || []).indexOf(h.id) >= 0;
+    var ppCached = !isNew && (S.state.passphraseHosts || []).indexOf(h.id) >= 0;
+    var pwdSaved = !isNew && (S.state.savedPasswordHosts || []).indexOf(h.id) >= 0;
+    var ppSaved = !isNew && (S.state.savedPassphraseHosts || []).indexOf(h.id) >= 0;
+    var canRemember = !!S.state.savePasswordSupported;
+    var rememberDefault = canRemember && (pwdSaved || ppSaved);
+    var pwdPlaceholder = pwdSaved ? '已保存密码（DPAPI 加密，留空保持不变）' : (pwdCached ? '已缓存会话密码（留空则保持不变）' : '输入密码');
+    var ppPlaceholder = ppSaved ? '已保存口令（DPAPI 加密，留空保持不变）' : (ppCached ? '已缓存口令（留空则保持不变）' : '如果私钥有口令，可在此输入');
+    var autoHint = S.state.askpass
+      ? '自动执行通过 OpenSSH 内置 askpass 完成，无需 sshpass。'
+      : '自动执行需要本机安装 sshpass 并授予 process:sshpass 权限；否则可改用私钥，或在终端里手动输入密码。';
+    var saveHint = canRemember
+      ? '密码不会明文写入配置：默认只在本次会话内存中；勾选下方“记住密码”后使用 Windows DPAPI 加密保存在本机（仅当前 Windows 用户可解密）。'
+      : '密码不会保存到磁盘，仅保存在本次会话内存中（当前环境不支持“记住密码”，如需免密请使用私钥认证）。';
+    showOrUpdateModal('host-editor', {
+      title: isNew ? '新增主机' : ('编辑主机 — ' + h.username + '@' + h.ip),
+      size: '',
+      render: function (body) {
+        var proxyOpts = '<option value="">（直接连接）</option>' + (cfg.sshServers || []).filter(function (s) { return s.id !== h.id; }).map(function (s) {
+          return '<option value="' + s.id + '"' + (h.proxy === s.id ? ' selected' : '') + '>' + esc(hostTitle(s) + ' [' + (s.tag || 'Default') + ']') + '</option>';
+        }).join('');
+        var tagOpts = (cfg.serverTags || ['Default']).map(function (t) { return '<option value="' + esc(t) + '"></option>'; }).join('');
+        body.innerHTML =
+          '<div class="field"><span class="lbl">描述 / 名称</span><input id="he-desc" type="text" value="' + esc(h.description) + '" placeholder="例如：生产环境订单服务"></div>' +
+          '<div class="grid2">' +
+            '<div class="field"><span class="lbl">地址（IP 或域名）*</span><input id="he-ip" type="text" value="' + esc(h.ip) + '" placeholder="192.168.1.10 或 prod.example.com"></div>' +
+            '<div class="field"><span class="lbl">端口</span><input id="he-port" type="number" min="1" max="65535" value="' + esc(h.port || 22) + '"></div>' +
+          '</div>' +
+          '<div class="grid2">' +
+            '<div class="field"><span class="lbl">用户名 *</span><input id="he-user" type="text" value="' + esc(h.username) + '" placeholder="root"></div>' +
+            '<div class="field"><span class="lbl">标签</span><input id="he-tag" type="text" list="he-tag-list" value="' + esc(h.tag || 'Default') + '"><datalist id="he-tag-list">' + tagOpts + '</datalist></div>' +
+          '</div>' +
+          '<div class="field"><span class="lbl">认证方式</span>' +
+            '<div class="row wrap">' +
+              '<label class="check-line"><input type="radio" name="he-auth" value="1"' + (h.authType !== 2 ? ' checked' : '') + '> 密码</label>' +
+              '<label class="check-line"><input type="radio" name="he-auth" value="2"' + (h.authType === 2 ? ' checked' : '') + '> 私钥</label>' +
+            '</div>' +
+          '</div>' +
+          '<div id="he-password-box" class="' + (h.authType === 2 ? 'hidden' : '') + '">' +
+            '<div class="field"><span class="lbl">SSH 密码</span><div class="field-row">' +
+              '<input id="he-password" type="password" autocomplete="off" placeholder="' + pwdPlaceholder + '">' +
+              ((pwdCached || pwdSaved) ? '<button class="btn small" data-act="host-clear-secret" data-id="' + h.id + '">清除</button>' : '') +
+            '</div><span class="hint">' + saveHint + ' ' + autoHint + '</span></div>' +
+          '</div>' +
+          '<div id="he-key-box" class="' + (h.authType === 2 ? '' : 'hidden') + '">' +
+            '<div class="field"><span class="lbl">私钥文件路径 *</span><div class="field-row">' +
+              '<input id="he-key" type="text" value="' + esc(h.pemPrivateKey) + '" placeholder="~/.ssh/id_rsa 或 C:\\Users\\me\\.ssh\\id_rsa">' +
+              '<button class="btn small" data-act="he-browse-key">浏览…</button>' +
+            '</div><span class="hint">使用 ssh-agent 中已加载的密钥时，路径可以留空（仅在改为私钥认证且不需要 -i 参数时）。</span></div>' +
+            '<div class="field"><span class="lbl">私钥口令（可选）</span><div class="field-row">' +
+              '<input id="he-passphrase" type="password" autocomplete="off" placeholder="' + ppPlaceholder + '">' +
+              ((ppCached || ppSaved) ? '<button class="btn small" data-act="host-clear-secret" data-id="' + h.id + '">清除</button>' : '') +
+            '</div><span class="hint">' + (canRemember ? '口令默认只在本次会话内存中；勾选下方“记住密码”后同样使用 DPAPI 加密保存。' : '口令仅保存在本次会话内存中。') + ' ' + autoHint + '</span></div>' +
+          '</div>' +
+          (canRemember ? '<div class="field"><label class="check-line"><input type="checkbox" id="he-remember"' + (rememberDefault ? ' checked' : '') + '> 记住密码 / 私钥口令（Windows DPAPI 加密保存）</label><span class="hint">勾选后凭据加密保存在本机，仅当前 Windows 用户可解密，不会随配置导出；取消勾选并保存会清除本机已保存的凭据。</span></div>' : '') +
+          '<div class="grid2">' +
+            '<div class="field"><span class="lbl">代理主机（Proxy）</span><select id="he-proxy">' + proxyOpts + '</select><span class="hint">通过另一台已配置的主机作为跳板连接。</span></div>' +
+            '<div class="field"><span class="lbl">命令成功退出码</span><input id="he-exit" type="number" value="' + esc(h.successCommandExitCode === undefined || h.successCommandExitCode === null ? 0 : h.successCommandExitCode) + '"><span class="hint">默认 0；非 0 时视为命令执行成功。</span></div>' +
+          '</div>';
+        $$('input[name="he-auth"]', body).forEach(function (r) {
+          r.addEventListener('change', function () {
+            var isKey = body.querySelector('input[name="he-auth"]:checked').value === '2';
+            $('#he-password-box', body).classList.toggle('hidden', isKey);
+            $('#he-key-box', body).classList.toggle('hidden', !isKey);
+          });
+        });
+      },
+      footer: function (foot, modal) {
+        foot.innerHTML = '<button class="btn" data-act="modal-close">取消</button><button class="btn primary" data-act="he-save">' + (isNew ? '添加主机' : '保存') + '</button>';
+        void modal;
+      }
+    });
+  }
+
+  async function saveHostEditor() {
+    var body = topModal().body;
+    var ip = $('#he-ip', body).value.trim();
+    var username = $('#he-user', body).value.trim();
+    var port = parseInt($('#he-port', body).value, 10);
+    var authRadio = body.querySelector('input[name="he-auth"]:checked');
+    var authType = authRadio && authRadio.value === '2' ? 2 : 1;
+    var key = $('#he-key', body) ? $('#he-key', body).value.trim() : '';
+    var proxyVal = $('#he-proxy', body).value;
+    var exitCode = parseInt($('#he-exit', body).value, 10);
+    if (!ip) { toast('请填写主机地址（IP 或域名）。', 'warn'); return; }
+    if (!username) { toast('请填写用户名。', 'warn'); return; }
+    if (!port || port < 1 || port > 65535) { toast('端口必须在 1–65535 之间。', 'warn'); return; }
+    if (authType === 2 && !key) { toast('私钥认证需要填写私钥文件路径（或改用密码 / ssh-agent）。', 'warn'); return; }
+    var existing = currentEditingHost;
+    var server = {
+      id: existing ? existing.id : 0,
+      uid: existing ? existing.uid : '',
+      ip: ip, port: port, username: username,
+      tag: $('#he-tag', body).value.trim() || 'Default',
+      description: $('#he-desc', body).value.trim(),
+      proxy: proxyVal ? parseInt(proxyVal, 10) : null,
+      authType: authType,
+      pemPrivateKey: key,
+      successCommandExitCode: isNaN(exitCode) ? 0 : exitCode
+    };
+    try {
+      // Read secret inputs before any state refresh re-renders the modal.
+      var pwEl = $('#he-password', body);
+      var ppEl = $('#he-passphrase', body);
+      var rememberEl = $('#he-remember', body);
+      var pwVal = pwEl ? pwEl.value : '';
+      var ppVal = ppEl ? ppEl.value : '';
+      var remember = rememberEl ? rememberEl.checked : false;
+      var data = await mutate('save-host', { server: server });
+      void data;
+      var savedId = S.state.ui.selectedHost;
+      var hadSaved = (S.state.savedPasswordHosts || []).indexOf(savedId) >= 0 || (S.state.savedPassphraseHosts || []).indexOf(savedId) >= 0;
+      if (!remember && hadSaved) {
+        await mutate('clear-secret', { hostId: savedId });
+      }
+      if (pwVal) {
+        await mutate('set-secret', { hostId: savedId, password: pwVal, save: remember });
+      }
+      if (ppVal) {
+        await mutate('set-secret', { hostId: savedId, passphrase: ppVal, save: remember });
+      }
+      topModal().close();
+      toast(remember && (pwVal || ppVal || hadSaved) ? '主机已保存，密码/口令已加密保存' : '主机已保存', 'success');
+    } catch (e) { showError(e); }
+  }
+
+  var currentEditingHost = null;
+
+  function openTagsModal() {
+    var cfg = S.state.config;
+    var tags = cfg.serverTags || ['Default'];
+    showOrUpdateModal('tags', {
+      title: '管理标签', size: 'narrow',
+      render: function (body) {
+        body.innerHTML = '<div class="col">' + tags.map(function (t) {
+          var n = (cfg.sshServers || []).filter(function (h) { return h.tag === t; }).length;
+          return '<div class="row"><span class="badge tag">' + esc(t) + '</span><span class="muted small">' + n + ' 台主机</span><span class="spacer"></span>' +
+            (t === 'Default' ? '<span class="small muted">默认标签</span>' : '<button class="btn tiny danger" data-act="tag-remove" data-tag="' + esc(t) + '">删除</button>') + '</div>';
+        }).join('') + '</div>' +
+        '<div class="field mt8"><span class="lbl">新增标签</span><div class="field-row"><input id="tag-new" type="text" placeholder="例如：生产 / 测试 / 预发"><button class="btn small primary" data-act="tag-add">添加</button></div></div>' +
+        '<div class="hint small muted">删除标签后，使用该标签的主机会自动归入 Default。</div>';
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Upload picker + profile editor
+  // ---------------------------------------------------------------------
+
+  async function openUploadPicker(hostId) {
+    var h = hostById(hostId);
+    if (!h) return;
+    await refreshUploadPicker(hostId, h);
+  }
+
+  async function refreshUploadPicker(hostId, h) {
+    h = h || hostById(hostId);
+    var list = profilesOfHost(hostId);
+    showOrUpdateModal('upload-picker', {
+      title: '上传 — ' + hostTitle(h),
+      render: function (body) {
+        var html = '';
+        if (!list.length) {
+          html += '<div class="empty"><div>该主机还没有上传配置</div><p>上传配置包含要上传的本地文件/目录、远端目录以及前置/后置命令。</p>' +
+            '<button class="btn primary" data-act="profile-new" data-host="' + hostId + '">＋ 新建上传配置</button></div>';
+        } else {
+          list.forEach(function (p) {
+            var files = (p.file || '').split('\n').filter(function (l) { return l.trim(); });
+            html += '<div class="card">' +
+              '<div class="row wrap gap4"><span class="card-title">' + esc(p.name) + '</span>' +
+                (p.isSelected ? '<span class="badge tag">常用</span>' : '') +
+                (p.useUploadPath ? '<span class="badge">使用上传目录</span>' : '') +
+              '</div>' +
+              '<div class="card-sub">远端目录：<span class="mono">' + esc(p.location) + '</span> · ' + files.length + ' 个条目' +
+                (p.exclude ? ' · 排除：<span class="mono">' + esc(p.exclude) + '</span>' : '') + '</div>' +
+              '<div class="card-sub mono">' + files.slice(0, 3).map(esc).join('<br>') + (files.length > 3 ? '<br>…' : '') + '</div>' +
+              '<div class="card-actions">' +
+                '<button class="btn small primary" data-act="upload-run" data-host="' + hostId + '" data-id="' + p.id + '">▶ 上传</button>' +
+                '<button class="btn small" data-act="profile-edit" data-id="' + p.id + '">编辑</button>' +
+                '<button class="btn small" data-act="profile-duplicate" data-id="' + p.id + '">复制</button>' +
+                '<button class="btn small danger" data-act="profile-delete" data-id="' + p.id + '">删除</button>' +
+              '</div></div>';
+          });
+        }
+        body.innerHTML = html;
+      },
+      footer: function (foot) {
+        foot.innerHTML = '<div class="left"><button class="btn" data-act="profile-new" data-host="' + hostId + '">＋ 新建上传配置</button></div><button class="btn" data-act="modal-close">关闭</button>';
+      }
+    });
+  }
+
+  // Working copy of the profile being edited (the list editor mutates it).
+  var profileDraft = null;
+
+  function parseFileEntries(file) {
+    var out = [];
+    String(file || '').split('\n').forEach(function (raw) {
+      var line = raw.trim();
+      if (!line) return;
+      var idx = line.indexOf('::');
+      var p = idx >= 0 ? line.slice(0, idx).trim() : line;
+      var flag = idx >= 0 ? line.slice(idx + 2).trim() : '';
+      if (p) out.push({ path: p, useRegex: flag === '1' });
+    });
+    return out;
+  }
+
+  function openProfileEditor(profile, hostId) {
+    var isNew = !profile;
+    var p = profile ? JSON.parse(JSON.stringify(profile)) : {
+      id: 0, uid: '', name: '', sshId: hostId, file: '', exclude: '', location: '',
+      commandId: null, preCommandId: null, postCommandId: null, useUploadPath: false, isSelected: false
+    };
+    if (isNew) p.sshId = hostId;
+    profileDraft = {
+      base: p,
+      hostId: p.sshId,
+      entries: parseFileEntries(p.file),
+      pre: p.preCommandId || null,
+      post: (p.preCommandId === null || p.preCommandId === undefined) && (p.postCommandId === null || p.postCommandId === undefined) ? (p.commandId || null) : (p.postCommandId || null)
+    };
+    showOrUpdateModal('profile-editor', {
+      title: isNew ? '新建上传配置' : ('编辑上传配置 — ' + p.name),
+      size: 'wide',
+      render: function (body) { renderProfileEditorBody(body); },
+      footer: function (foot) {
+        foot.innerHTML = '<button class="btn" data-act="modal-close">取消</button><button class="btn primary" data-act="profile-save">保存上传配置</button>';
+      }
+    });
+  }
+
+  function renderProfileEditorBody(body) {
+    var d = profileDraft;
+    var p = d.base;
+    var host = hostById(d.hostId);
+    var cmds = S.state.config.commands || [];
+    function cmdOptions(selected) {
+      return '<option value="">（无）</option>' + cmds.map(function (c) {
+        var owner = c.sshId === d.hostId ? '' : (' — ' + hostLabel(c.sshId) + (c.sharable ? ' [共享]' : ''));
+        return '<option value="' + c.id + '"' + (selected === c.id ? ' selected' : '') + '>' + esc(c.title + owner) + '</option>';
+      }).join('');
+    }
+    var entriesHtml = d.entries.map(function (e, i) {
+      return '<div class="entry-editor"><div class="row">' +
+        '<input class="path" type="text" data-model="pe-path" data-index="' + i + '" value="' + esc(e.path) + '" placeholder="本地文件或目录的绝对路径（支持 ~/ 开头）">' +
+        '<label class="check-line" title="把路径的最后一段当作正则表达式，上传父目录中文件名匹配的文件"><input type="checkbox" data-model="pe-regex" data-index="' + i + '"' + (e.useRegex ? ' checked' : '') + '> 正则</label>' +
+        '<button class="btn tiny danger" data-act="pe-remove" data-index="' + i + '" title="移除该条目">✕</button>' +
+      '</div></div>';
+    }).join('');
+    body.innerHTML =
+      '<div class="hint-box">主机：<b>' + esc(host ? hostTitle(host) : ('#' + d.hostId)) + '</b> · 远端目录：<span class="mono">' + esc(p.location || '（未设置）') + '</span>' +
+        (host ? ' · 上传协议：' + (S.state.settings.transferMode === 'scp' ? 'SCP' : 'SFTP') : '') + '</div>' +
+      '<div class="grid2">' +
+        '<div class="field"><span class="lbl">配置名称 *</span><input id="pe-name" type="text" value="' + esc(p.name) + '" placeholder="例如：订单服务-生产"></div>' +
+        '<div class="field"><span class="lbl">远端目录（Location）*</span><input id="pe-location" type="text" value="' + esc(p.location) + '" placeholder="/opt/app/order-service"></div>' +
+      '</div>' +
+      '<div class="field"><span class="lbl">要上传的本地文件 / 目录 *</span>' +
+        (entriesHtml || '<div class="hint-box">还没有条目。点击下方按钮添加文件、目录或正则条目；也可以点击“粘贴路径”一次输入多行。</div>') +
+        '<div class="row wrap mt4">' +
+          '<button class="btn small" data-act="pe-add-empty">＋ 添加条目</button>' +
+          '<button class="btn small" data-act="pe-add-file">选择文件…</button>' +
+          '<button class="btn small" data-act="pe-add-dir">选择目录…</button>' +
+          '<button class="btn small" data-act="pe-paste">粘贴多行路径…</button>' +
+          '<button class="btn small" data-act="pe-add-from-project">使用当前项目…</button>' +
+        '</div>' +
+        '<span class="hint">目录会连同子目录一起上传到 <span class="mono">远端目录/目录名</span>；正则条目（如 <span class="mono">/path/lib/*.jar::1</span>）匹配父目录下的文件名并保持相对路径，且不会自动创建远端目录。</span>' +
+      '</div>' +
+      '<div class="field"><span class="lbl">排除的文件后缀（用 ; 分隔）</span><input id="pe-exclude" type="text" value="' + esc(p.exclude) + '" placeholder="*.log;*.iml;*.tmp"></div>' +
+      '<div class="grid2">' +
+        '<div class="field"><span class="lbl">前置命令（上传前同步执行，失败则中止）</span><select id="pe-pre">' + cmdOptions(d.pre) + '</select></div>' +
+        '<div class="field"><span class="lbl">后置命令（上传成功后执行）</span><select id="pe-post">' + cmdOptions(d.post) + '</select></div>' +
+      '</div>' +
+      '<div class="row wrap">' +
+        (p.useUploadPath ? '<span class="hint-box" style="margin:0">此配置来自旧版：原先启用了 useUploadPath。该开关已移到“命令”中（命令编辑 → 使用上传目标远端目录作为工作目录）；保存本配置后会清除旧的 useUploadPath，请按需在前置/后置命令中勾选。</span>' : '') +
+        '<label class="check-line"><input type="checkbox" id="pe-selected"' + (p.isSelected ? ' checked' : '') + '> 标记为常用配置</label>' +
+      '</div>';
+  }
+
+  function syncProfileDraftFromDom() {
+    var m = topModal();
+    if (!m || !profileDraft) return;
+    var body = m.body;
+    var d = profileDraft;
+    var nameEl = $('#pe-name', body);
+    if (!nameEl) return; // editor not visible
+    d.base.name = nameEl.value.trim();
+    d.base.location = $('#pe-location', body).value.trim();
+    d.base.exclude = $('#pe-exclude', body).value.trim();
+    d.base.isSelected = $('#pe-selected', body).checked;
+    var preV = $('#pe-pre', body).value;
+    var postV = $('#pe-post', body).value;
+    d.pre = preV ? parseInt(preV, 10) : null;
+    d.post = postV ? parseInt(postV, 10) : null;
+    $$('[data-model="pe-path"]', body).forEach(function (inp) {
+      var i = parseInt(inp.getAttribute('data-index'), 10);
+      if (d.entries[i]) d.entries[i].path = inp.value.trim();
+    });
+    $$('[data-model="pe-regex"]', body).forEach(function (inp) {
+      var i = parseInt(inp.getAttribute('data-index'), 10);
+      if (d.entries[i]) d.entries[i].useRegex = inp.checked;
+    });
+  }
+
+  function refreshProfileEditor() {
+    var m = modalStack.find(function (x) { return x.key === 'profile-editor'; });
+    if (!m) return;
+    m.body.innerHTML = '';
+    renderProfileEditorBody(m.body);
+  }
+
+  async function saveProfileEditor() {
+    syncProfileDraftFromDom();
+    var d = profileDraft;
+    var entries = d.entries.filter(function (e) { return e.path.trim(); });
+    if (!d.base.name) { toast('请填写配置名称。', 'warn'); return; }
+    if (!d.base.location) { toast('请填写远端目录（Location）。', 'warn'); return; }
+    if (!entries.length) { toast('至少需要一个本地文件或目录。', 'warn'); return; }
+    var profile = {
+      id: d.base.id || 0,
+      uid: d.base.uid || '',
+      name: d.base.name,
+      sshId: d.hostId,
+      file: entries.map(function (e) { return e.useRegex ? (e.path + '::1') : e.path; }).join('\n'),
+      exclude: d.base.exclude,
+      location: d.base.location,
+      commandId: null,
+      preCommandId: d.pre,
+      postCommandId: d.post,
+      // The switch now lives on each Command; saving clears any legacy value.
+      useUploadPath: false,
+      isSelected: !!d.base.isSelected
+    };
+    try {
+      await mutate('save-profile', { profile: profile });
+      var m = topModal();
+      if (m) m.close();
+      toast('上传配置已保存', 'success');
+      if (modalStack.some(function (x) { return x.key === 'upload-picker'; })) await refreshUploadPicker(d.hostId);
+    } catch (e) { showError(e); }
+  }
+
+  // ---------------------------------------------------------------------
+  // Command picker + command editor
+  // ---------------------------------------------------------------------
+
+  function openCommandPicker(hostId) {
+    var h = hostById(hostId);
+    if (!h) return;
+    var own = (S.state.config.commands || []).filter(function (c) { return c.sshId === hostId; });
+    var shared = (S.state.config.commands || []).filter(function (c) { return c.sshId !== hostId && c.sharable; });
+    showOrUpdateModal('command-picker', {
+      title: '命令 — ' + hostTitle(h),
+      size: 'wide',
+      render: function (body) {
+        function cmdCard(c, isShared) {
+          var owner = isShared ? ('<span class="badge" title="共享自其他主机">共享自 ' + esc(hostLabel(c.sshId)) + '</span>') : '';
+          return '<div class="card">' +
+            '<div class="row wrap gap4"><span class="card-title">' + esc(c.title) + '</span>' + owner +
+              (c.sharable && !isShared ? '<span class="badge ok">共享</span>' : '') +
+              (c.useUploadPath ? '<span class="badge" title="作为上传的前置/后置命令时，工作目录改用本次上传的远端目录">使用上传目录</span>' : '') + '</div>' +
+            '<div class="card-sub">工作目录：<span class="mono">' + esc(c.dir) + '</span></div>' +
+            '<div class="card-sub mono">' + esc(c.content) + '</div>' +
+            '<div class="card-actions">' +
+              '<button class="btn small primary" data-act="cmd-run" data-host="' + hostId + '" data-id="' + c.id + '">▶ 执行</button>' +
+              (!isShared ? '<button class="btn small" data-act="cmd-edit" data-host="' + hostId + '" data-id="' + c.id + '">编辑</button>' +
+                '<button class="btn small" data-act="cmd-duplicate" data-host="' + hostId + '" data-id="' + c.id + '">复制</button>' +
+                '<button class="btn small danger" data-act="cmd-delete" data-host="' + hostId + '" data-id="' + c.id + '">删除</button>' : '') +
+              '<button class="btn small" data-act="cmd-copy-line" data-id="' + c.id + '" title="复制完整命令行到剪贴板">复制命令行</button>' +
+            '</div></div>';
+        }
+        var html = '';
+        if (!own.length && !shared.length) {
+          html += '<div class="empty"><div>该主机还没有命令</div><p>命令由工作目录和 Shell 内容组成，会以 <span class="mono">cd 目录; 内容</span> 的方式在远程主机执行。</p>' +
+            '<button class="btn primary" data-act="cmd-new" data-host="' + hostId + '">＋ 新建命令</button></div>';
+        } else {
+          if (own.length) {
+            html += '<div class="section-title">本机命令 <span class="muted small">(' + own.length + ')</span></div>' + own.map(function (c) { return cmdCard(c, false); }).join('');
+          }
+          if (shared.length) {
+            html += '<div class="section-title">共享命令 <span class="muted small">(' + shared.length + ')</span></div>' + shared.map(function (c) { return cmdCard(c, true); }).join('');
+          }
+        }
+        body.innerHTML = html;
+      },
+      footer: function (foot) {
+        foot.innerHTML = '<div class="left"><button class="btn" data-act="cmd-new" data-host="' + hostId + '">＋ 新建命令</button></div><button class="btn" data-act="modal-close">关闭</button>';
+      }
+    });
+  }
+
+  var commandDraftHost = null;
+
+  function openCommandEditor(cmd, hostId) {
+    var isNew = !cmd;
+    var c = cmd ? JSON.parse(JSON.stringify(cmd)) : { id: 0, uid: '', sshId: hostId, title: '', dir: '', content: '', sharable: false, useUploadPath: false };
+    c.sshId = hostId;
+    commandDraftHost = hostId;
+    var host = hostById(hostId);
+    showOrUpdateModal('command-editor', {
+      title: isNew ? '新建命令' : ('编辑命令 — ' + c.title),
+      render: function (body) {
+        body.innerHTML =
+          '<div class="hint-box">主机：<b>' + esc(host ? hostTitle(host) : ('#' + hostId)) + '</b> · 命令会以 <span class="mono">cd 工作目录; 内容</span> 的形式执行，成功退出码取自主机设置的“命令成功退出码”（当前 ' + esc(host ? host.successCommandExitCode : 0) + '）。</div>' +
+          '<div class="field"><span class="lbl">标题 *</span><input id="ce-title" type="text" value="' + esc(c.title) + '" placeholder="例如：重启服务"></div>' +
+          '<div class="field"><span class="lbl">工作目录 *</span><input id="ce-dir" type="text" value="' + esc(c.dir) + '" placeholder="/opt/app/order-service"></div>' +
+          '<div class="field"><span class="lbl">Shell 内容 *</span><textarea id="ce-content" rows="4" placeholder="sh restart.sh">' + esc(c.content) + '</textarea></div>' +
+          '<label class="check-line"><input type="checkbox" id="ce-sharable"' + (c.sharable ? ' checked' : '') + '> 共享给其他主机（其他主机也可以执行这条命令）</label>' +
+          '<label class="check-line" title="仅当这条命令被上传配置选作前置或后置命令时生效"><input type="checkbox" id="ce-usepath"' + (c.useUploadPath ? ' checked' : '') + '> 使用上传目标远端目录作为工作目录（useUploadPath，仅作为上传前置/后置命令时生效）</label>' +
+          '<span class="hint">勾选后，这条命令作为上传配置的“前置命令 / 后置命令”执行时，会忽略上面的固定工作目录，改为本次上传配置的远端目录（Location）；同一主机上的其他命令不受影响。</span>';
+      },
+      footer: function (foot) {
+        foot.innerHTML = '<button class="btn" data-act="modal-close">取消</button><button class="btn primary" data-act="cmd-save">保存命令</button>';
+      }
+    });
+  }
+
+  async function saveCommandEditor() {
+    var m = topModal();
+    var body = m.body;
+    var existing = commandEditingId ? commandById(commandEditingId) : null;
+    var cmd = {
+      id: existing ? existing.id : 0,
+      uid: existing ? existing.uid : '',
+      sshId: commandDraftHost,
+      title: $('#ce-title', body).value.trim(),
+      dir: $('#ce-dir', body).value.trim(),
+      content: $('#ce-content', body).value,
+      sharable: $('#ce-sharable', body).checked,
+      useUploadPath: $('#ce-usepath', body).checked
+    };
+    if (!cmd.title) { toast('请填写命令标题。', 'warn'); return; }
+    if (!cmd.dir) { toast('请填写工作目录。', 'warn'); return; }
+    if (!cmd.content.trim()) { toast('请填写 Shell 内容。', 'warn'); return; }
+    try {
+      await mutate('save-command', { command: cmd });
+      m.close();
+      toast('命令已保存', 'success');
+      openCommandPicker(commandDraftHost);
+    } catch (e) { showError(e); }
+  }
+
+  var commandEditingId = null;
+
+  // ---------------------------------------------------------------------
+  // Deploy tab + group editor
+  // ---------------------------------------------------------------------
+
+  function groupCardHtml(g) {
+    var entriesHtml = (g.entries || []).map(function (e) {
+      var p = profileById(e.profileId);
+      var h = hostById(e.sshId);
+      return '<div class="card-sub' + (e.active ? '' : ' muted') + '">' + (e.active ? '● ' : '○ ') + esc(p ? p.name : ('上传配置 #' + e.profileId)) +
+        ' → ' + esc(h ? (h.username + '@' + h.ip) : ('主机 #' + e.sshId)) + (e.active ? '' : '（未启用）') + '</div>';
+    }).join('');
+    var isDefault = !!g.active;
+    return '<div class="card">' +
+      '<div class="row wrap gap4"><span class="card-title">' + esc(g.name) + '</span>' +
+        (isDefault ? '<span class="badge tag">默认分组</span>' : '') +
+        (g.parallel ? '<span class="badge ok">并行 ×' + (S.state.settings.parallelism || 4) + '</span>' : '<span class="badge">串行</span>') +
+        '<span class="badge">' + (g.entries || []).length + ' 个条目</span>' +
+      '</div>' + (entriesHtml || '<div class="card-sub">（没有条目）</div>') +
+      '<div class="card-actions">' +
+        '<button class="btn small primary" data-act="group-run" data-id="' + g.id + '">▶ 部署</button>' +
+        '<button class="btn small" data-act="group-edit" data-id="' + g.id + '">编辑</button>' +
+        '<button class="btn small" data-act="group-runconfig" data-id="' + g.id + '" title="把该分组保存为 IDE 的运行配置（Easy Deploy 类型），可在 Before launch 中添加 Maven 等任务">存为运行配置</button>' +
+        (isDefault ? '' : '<button class="btn small" data-act="group-default" data-id="' + g.id + '">设为默认</button>') +
+        '<button class="btn small danger" data-act="group-delete" data-id="' + g.id + '">删除</button>' +
+      '</div></div>';
+  }
+
+  function renderDeploy() {
+    var root = $('#tab-deploy');
+    if (!root) return;
+    var cfg = S.state.config;
+    var groups = cfg.deployGroups || [];
+    var html = '<div class="hint-box">部署分组可以一次性把多台主机的上传配置按顺序或并行部署。如果想使用 IDE 自带的“运行/调试配置”（Run/Debug Configurations），可点击右侧“运行配置…”：Easy Deploy 类型的配置支持 Deploy profile 表格、并行上传，以及 Before launch 任务（例如先执行 Maven clean package，再上传并执行重启命令），并可在 Run 控制台查看日志与退出码。</div>';
+    html += '<div class="toolbar"><button class="btn small primary" data-act="group-new">＋ 新建部署分组</button>' +
+      '<button class="btn small" data-act="open-run-configs" title="打开 IDE 的 运行/调试配置 对话框并添加 Easy Deploy 配置">运行配置…</button><span class="spacer"></span>' +
+      '<span class="small muted">主机 ' + (cfg.sshServers || []).length + ' 台 · 上传配置 ' + (cfg.uploadProfiles || []).length + ' 个</span></div>';
+    if (!groups.length) {
+      html += '<div class="empty"><div class="big">🚀</div><div>还没有部署分组</div>' +
+        '<p>创建分组后，选择每台主机上要部署的上传配置，即可一键部署多台服务器。</p>' +
+        '<button class="btn primary" data-act="group-new">＋ 新建部署分组</button></div>';
+    } else {
+      html += groups.map(groupCardHtml).join('');
+    }
+    root.innerHTML = html;
+  }
+
+  var groupDraft = null;
+
+  function openGroupEditor(group) {
+    var isNew = !group;
+    var g = group ? JSON.parse(JSON.stringify(group)) : { id: 0, name: '', entries: [], parallel: false, active: false };
+    if (!g.entries) g.entries = [];
+    groupDraft = g;
+    showOrUpdateModal('group-editor', {
+      title: isNew ? '新建部署分组' : ('编辑部署分组 — ' + g.name),
+      size: 'wide',
+      render: function (body) { renderGroupEditorBody(body); },
+      footer: function (foot) {
+        foot.innerHTML = '<button class="btn" data-act="modal-close">取消</button><button class="btn primary" data-act="group-save">保存分组</button>';
+      }
+    });
+  }
+
+  function renderGroupEditorBody(body) {
+    var g = groupDraft;
+    var hosts = S.state.config.sshServers || [];
+    var profiles = S.state.config.uploadProfiles || [];
+    if (!hosts.length) {
+      body.innerHTML = '<div class="empty">还没有主机和上传配置。请先在“主机”页添加主机并创建上传配置。</div>';
+      return;
+    }
+    var rows = g.entries.map(function (e, i) {
+      var hostOpts = hosts.map(function (h) {
+        return '<option value="' + h.id + '"' + (h.id === e.sshId ? ' selected' : '') + '>' + esc(h.username + '@' + h.ip + ':' + h.port + ' [' + (h.tag || 'Default') + ']') + '</option>';
+      }).join('');
+      var hostProfiles = profiles.filter(function (p) { return p.sshId === e.sshId; });
+      var profOpts = hostProfiles.length ? hostProfiles.map(function (p) {
+        return '<option value="' + p.id + '"' + (p.id === e.profileId ? ' selected' : '') + '>' + esc(p.name) + '</option>';
+      }).join('') : '<option value="">（该主机没有上传配置）</option>';
+      return '<div class="entry-editor"><div class="row">' +
+        '<label class="check-line" title="是否参与部署"><input type="checkbox" data-model="ge-active" data-index="' + i + '"' + (e.active ? ' checked' : '') + '> 启用</label>' +
+        '<select data-change="ge-host" data-index="' + i + '" title="主机">' + hostOpts + '</select>' +
+        '<select data-model="ge-profile" data-index="' + i + '" title="上传配置" style="flex:1 1 120px;min-width:0">' + profOpts + '</select>' +
+        '<button class="btn tiny danger" data-act="ge-remove" data-index="' + i + '" title="移除该条目">✕</button>' +
+      '</div></div>';
+    }).join('');
+    body.innerHTML =
+      '<div class="field"><span class="lbl">分组名称 *</span><input id="ge-name" type="text" value="' + esc(g.name) + '" placeholder="例如：生产环境-订单服务"></div>' +
+      '<div class="row wrap mb8">' +
+        '<label class="check-line"><input type="checkbox" id="ge-parallel"' + (g.parallel ? ' checked' : '') + '> 允许并行上传（Allow parallel upload）</label>' +
+        '<label class="check-line"><input type="checkbox" id="ge-active"' + (g.active ? ' checked' : '') + '> 设为默认分组</label>' +
+      '</div>' +
+      '<div class="section-title">部署目标 <span class="muted small">(' + g.entries.length + ')</span></div>' +
+      (rows || '<div class="hint-box">还没有部署目标。点击下方“添加目标”，为分组选择主机和该主机上的上传配置。</div>') +
+      '<button class="btn small mt4" data-act="ge-add">＋ 添加目标</button>' +
+      '<div class="hint small muted mt8">串行部署时，某个目标失败后，其后的目标会标记为“已跳过”；并行部署时各目标互不影响。</div>';
+  }
+
+  function syncGroupDraft() {
+    var m = modalStack.find(function (x) { return x.key === 'group-editor'; });
+    if (!m || !groupDraft) return;
+    var body = m.body;
+    var nameEl = $('#ge-name', body);
+    if (!nameEl) return;
+    groupDraft.name = nameEl.value.trim();
+    groupDraft.parallel = $('#ge-parallel', body).checked;
+    groupDraft.active = $('#ge-active', body).checked;
+    $$('[data-model="ge-active"]', body).forEach(function (inp) {
+      var i = parseInt(inp.getAttribute('data-index'), 10);
+      if (groupDraft.entries[i]) groupDraft.entries[i].active = inp.checked;
+    });
+    $$('[data-model="ge-profile"]', body).forEach(function (sel) {
+      var i = parseInt(sel.getAttribute('data-index'), 10);
+      if (groupDraft.entries[i] && sel.value) groupDraft.entries[i].profileId = parseInt(sel.value, 10);
+    });
+  }
+
+  function refreshGroupEditor() {
+    var m = modalStack.find(function (x) { return x.key === 'group-editor'; });
+    if (!m) return;
+    m.body.innerHTML = '';
+    renderGroupEditorBody(m.body);
+  }
+
+  async function saveGroupEditor() {
+    syncGroupDraft();
+    var g = groupDraft;
+    if (!g.name) { toast('请填写分组名称。', 'warn'); return; }
+    if (!g.entries.length) { toast('至少添加一个部署目标。', 'warn'); return; }
+    if (g.entries.some(function (e) { return !e.profileId; })) { toast('有部署目标没有选择上传配置。', 'warn'); return; }
+    try {
+      await mutate('save-group', { group: g });
+      topModal().close();
+      toast('部署分组已保存', 'success');
+    } catch (e) { showError(e); }
+  }
+
+  async function runDeploy(groupId) {
+    try {
+      var res = await withAuth(function () { return rpc('deploy', { groupId: groupId }, 60000); });
+      toast('部署任务 #' + res.jobId + ' 已开始', 'success');
+    } catch (e) { if (!e.cancelled) showError(e); }
+  }
+
+  // ---------------------------------------------------------------------
+  // Console (jobs)
+  // ---------------------------------------------------------------------
+
+  function onJobUpdate(job) {
+    if (!job) return;
+    var isNew = !S.jobs.has(job.id);
+    var prev = S.jobs.get(job.id) || {};
+    S.jobs.set(job.id, Object.assign({}, prev, job));
+    if (isNew) {
+      S.jobOrder.unshift(job.id);
+      S.selectedJob = job.id;
+      S.selectedTarget = null;
+      S.consoleCollapsed = false;
+    }
+    if (S.selectedJob === job.id) ensureTargetSelected();
+    renderConsole();
+  }
+
+  function onJobLines(jobId, targetId, lines) {
+    var key = jobId + ':' + targetId;
+    var arr = S.logs.get(key) || [];
+    lines.forEach(function (l) { if (!arr.length || arr[arr.length - 1].seq < l.seq) arr.push(l); else arr.push(l); });
+    S.logs.set(key, arr);
+    if (S.selectedJob === jobId) {
+      ensureTargetSelected();
+      if (S.selectedTarget === targetId) appendLogLines(lines, false);
+    }
+  }
+
+  function onJobDone(msg) {
+    if (msg && msg.job) {
+      var prev = S.jobs.get(msg.jobId) || {};
+      S.jobs.set(msg.jobId, Object.assign({}, prev, msg.job));
+    }
+    renderConsole();
+    var job = S.jobs.get(msg.jobId);
+    if (job) {
+      if (msg.status === 'success') toast('任务完成：' + job.title, 'success');
+      else if (msg.status === 'failed') {
+        var failed = (job.targets || []).filter(function (t) { return t.status === 'failed'; })[0];
+        toast('任务失败：' + job.title + (failed && failed.error ? ' — ' + failed.error : ''), 'error', 6000);
+      } else if (msg.status === 'cancelled') toast('任务已取消：' + job.title, 'warn');
+    }
+    if (job && job.kind === 'sftp-upload' && S.tab === 'sftp' && S.sftp.hostId) {
+      var t0 = (job.targets || [])[0];
+      if (t0 && t0.hostId === S.sftp.hostId) sftpRemoteLoad(S.sftp.remote.path);
+    }
+  }
+
+  function ensureTargetSelected() {
+    var job = S.jobs.get(S.selectedJob);
+    if (!job) { S.selectedTarget = null; return; }
+    var targets = job.targets || [];
+    if (!targets.length) { S.selectedTarget = null; return; }
+    if (!targets.some(function (t) { return t.id === S.selectedTarget; })) S.selectedTarget = targets[0].id;
+  }
+
+  async function selectJob(id) {
+    S.selectedJob = id;
+    S.consoleCollapsed = false;
+    if (id > 0) {
+      ensureTargetSelected();
+      renderConsole();
+      loadJobDetail(id);
+    } else {
+      renderConsole();
+    }
+  }
+
+  async function loadJobDetail(id) {
+    try {
+      var d = await rpc('job-detail', { jobId: id });
+      var targets = d.targetLogs || [];
+      targets.forEach(function (t) {
+        var key = id + ':' + t.id;
+        var existing = S.logs.get(key) || [];
+        var bySeq = new Map();
+        existing.forEach(function (l) { bySeq.set(l.seq, l); });
+        (t.logs || []).forEach(function (l) { bySeq.set(l.seq, l); });
+        var merged = Array.from(bySeq.values()).sort(function (a, b) { return a.seq - b.seq; });
+        S.logs.set(key, merged);
+      });
+      var summary = Object.assign({}, d);
+      delete summary.targetLogs;
+      if (S.jobs.has(id)) S.jobs.set(id, Object.assign({}, S.jobs.get(id), summary, { targets: summary.targets }));
+      if (S.selectedJob === id) renderConsole();
+    } catch (e) { /* job may have been evicted */ }
+  }
+
+  function renderConsole() {
+    var consoleEl = $('#console');
+    if (!consoleEl) return;
+    consoleEl.classList.toggle('collapsed', !!S.consoleCollapsed);
+    var toggle = $('#console-toggle');
+    if (toggle) toggle.textContent = (S.consoleCollapsed ? '▸' : '▾') + ' 任务';
+    var running = 0;
+    S.jobOrder.forEach(function (id) { var j = S.jobs.get(id); if (j && j.status === 'running') running++; });
+    if (toggle && running > 0) toggle.textContent = (S.consoleCollapsed ? '▸' : '▾') + ' 任务 (' + running + ' 运行中)';
+
+    // job chips
+    var chips = '';
+    S.jobOrder.forEach(function (id) {
+      var j = S.jobs.get(id);
+      if (!j) return;
+      chips += '<button class="job-chip' + (S.selectedJob === id ? ' active' : '') + '" data-act="job-select" data-id="' + id + '" title="' + esc(j.title) + '">' +
+        '<span class="dot ' + j.status + '"></span><span class="chip-title">' + esc(j.title) + '</span></button>';
+    });
+    chips += '<button class="job-chip' + (S.selectedJob === 0 ? ' active' : '') + '" data-act="job-select" data-id="0" title="面板输出日志"><span class="dot"></span><span class="chip-title">输出</span></button>';
+    var chipsEl = $('#job-chips');
+    if (chipsEl) chipsEl.innerHTML = chips;
+
+    var targetsEl = $('#console-targets');
+    if (!targetsEl) return;
+    if (S.selectedJob === 0 || S.selectedJob === null) {
+      targetsEl.innerHTML = '';
+      renderConsoleLog(true);
+      return;
+    }
+    var job = S.jobs.get(S.selectedJob);
+    if (!job) { targetsEl.innerHTML = '<div class="pane-msg">任务不存在</div>'; $('#console-log').innerHTML = ''; return; }
+    var targets = job.targets || [];
+    if (!targets.some(function (t) { return t.id === S.selectedTarget; })) S.selectedTarget = targets.length ? targets[0].id : null;
+    var html = '<div class="job-bar"><span class="dot ' + job.status + '"></span><span class="job-title">' + esc(job.title) + '</span>' + statusBadge(job.status);
+    if (job.status === 'running') html += '<button class="btn tiny danger" data-act="job-cancel" data-id="' + job.id + '">取消</button>';
+    html += '<button class="btn tiny" data-act="job-detail" data-id="' + job.id + '">详情</button></div>';
+    targets.forEach(function (t) {
+      var label = STATUS_TEXT[t.status] || t.status;
+      var extra = t.status === 'running' && t.activeLabel ? ' · ' + t.activeLabel : (t.error ? ' · ' + t.error : '');
+      html += '<div class="target-row' + (S.selectedTarget === t.id ? ' active' : '') + '" data-act="target-select" data-id="' + t.id + '" title="' + esc((t.error || '')) + '">' +
+        '<span class="dot ' + t.status + '"></span>' +
+        '<span class="t-name">' + esc(t.name) + '</span>' +
+        '<span class="t-host">' + esc(t.host) + '</span>' +
+        '<span class="progress ' + t.status + '"><i style="width:' + (t.percent || 0) + '%"></i></span>' +
+        '<span class="t-status st-' + t.status + '">' + esc(label + (t.totalSteps ? ' ' + t.doneSteps + '/' + t.totalSteps : '')) + '</span>' +
+      '</div>';
+      if (extra && S.selectedTarget === t.id) {
+        html += '<div class="small muted" style="padding:0 4px 3px 16px;word-break:break-word">' + esc(t.status === 'running' ? ('正在执行：' + (t.activeLabel || '')) : extra.replace(/^ · /, '')) + '</div>';
+      }
+    });
+    targetsEl.innerHTML = html;
+    renderConsoleLog(true);
+  }
+
+  function logLineHtml(l) {
+    return '<div class="ln ' + esc(l.level || 'info') + '"><span class="ts">' + esc(fmtTime(l.ts)) + '</span><span class="tx">' + esc(l.text) + '</span></div>';
+  }
+
+  function currentLogLines() {
+    if (S.selectedJob === 0 || S.selectedJob === null) return S.opLog || [];
+    if (S.selectedTarget === null) return [];
+    return S.logs.get(S.selectedJob + ':' + S.selectedTarget) || [];
+  }
+
+  function nearBottom(el) {
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  }
+
+  function renderConsoleLog(forceScroll) {
+    var logEl = $('#console-log');
+    if (!logEl) return;
+    var stick = forceScroll === true ? true : nearBottom(logEl);
+    var lines = currentLogLines();
+    if (!lines.length) {
+      logEl.innerHTML = '<div class="empty-log">暂无日志。选择一个任务查看执行输出；点击上方“输出”查看面板操作日志。</div>';
+      return;
+    }
+    logEl.innerHTML = lines.map(logLineHtml).join('');
+    if (stick) logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function appendLogLines(lines, forceScroll) {
+    var logEl = $('#console-log');
+    if (!logEl || !lines || !lines.length) return;
+    var stick = forceScroll === true ? true : nearBottom(logEl);
+    var placeholder = logEl.querySelector('.empty-log');
+    if (placeholder) { logEl.innerHTML = ''; }
+    logEl.insertAdjacentHTML('beforeend', lines.map(logLineHtml).join(''));
+    if (stick) logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  function openJobDetail(jobId) {
+    var job = S.jobs.get(jobId);
+    if (!job) return;
+    loadJobDetail(jobId).then(function () {
+      showOrUpdateModal('job-detail', {
+        title: '任务详情 — ' + job.title, size: 'wide', focus: false,
+        render: function (body) {
+          var j = S.jobs.get(jobId) || job;
+          var html = '<div class="kv mb8">' +
+            '<span class="k">状态</span><span class="v">' + statusBadge(j.status) + '</span>' +
+            '<span class="k">创建时间</span><span class="v">' + esc(fmtDateTime(j.createdAt)) + '</span>' +
+            '<span class="k">开始时间</span><span class="v">' + esc(fmtDateTime(j.startedAt)) + '</span>' +
+            '<span class="k">结束时间</span><span class="v">' + esc(fmtDateTime(j.finishedAt)) + '</span>' +
+            '<span class="k">并行</span><span class="v">' + (j.parallel ? '是' : '否') + '</span>' +
+          '</div>';
+          (j.targets || []).forEach(function (t) {
+            var lines = S.logs.get(jobId + ':' + t.id) || [];
+            html += '<div class="section-title"><span class="step-no">' + t.id + '</span>' + esc(t.name) + ' → ' + esc(t.host) + ' ' + statusBadge(t.status) +
+              '<span class="spacer"></span><button class="btn tiny" data-act="job-copy-log" data-job="' + jobId + '" data-target="' + t.id + '">复制日志</button></div>';
+            if (t.error) html += '<div class="hint-box err">' + esc(t.error) + '</div>';
+            html += '<div class="log" style="max-height:220px;margin:0 0 10px">' + (lines.length ? lines.map(logLineHtml).join('') : '<div class="empty-log">（无日志）</div>') + '</div>';
+          });
+          body.innerHTML = html;
+        },
+        footer: function (foot) { foot.innerHTML = '<button class="btn" data-act="modal-close">关闭</button>'; }
+      });
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // SFTP tab
+  // ---------------------------------------------------------------------
+
+  function sftpActiveHostId() {
+    var hosts = S.state.config.sshServers || [];
+    if (S.sftp.hostId && hosts.some(function (h) { return h.id === S.sftp.hostId; })) return S.sftp.hostId;
+    if (S.state.ui.selectedHost && hosts.some(function (h) { return h.id === S.state.ui.selectedHost; })) return S.state.ui.selectedHost;
+    return hosts.length ? hosts[0].id : null;
+  }
+
+  async function sftpConnect(hostId) {
+    hostId = hostId || sftpActiveHostId();
+    if (!hostId) return;
+    S.sftp.hostId = hostId;
+    var localInit = S.sftp.local.loaded && !S.sftp.local.isRoots ? S.sftp.local.path : ((S.state.ui && S.state.ui.localDir) || S.state.projectRoot || '');
+    var jobs = [sftpRemoteLoad(S.sftp.lastRemote[hostId] !== undefined ? S.sftp.lastRemote[hostId] : '')];
+    if (!S.sftp.local.loaded) jobs.push(sftpLocalLoad(localInit));
+    renderSftp();
+    await Promise.all(jobs);
+  }
+
+  async function sftpRemoteLoad(path) {
+    var hostId = S.sftp.hostId;
+    if (!hostId) return;
+    var r = S.sftp.remote;
+    r.loading = true; r.error = '';
+    renderSftp();
+    try {
+      var res = await withAuth(function () { return rpc('list-remote', { hostId: hostId, path: path || '' }, 60000); });
+      if (S.sftp.hostId !== hostId) return;
+      S.sftp.remote = { path: res.path, parent: res.parent, entries: res.entries || [], selected: new Set(), loading: false, error: '', loaded: true };
+      S.sftp.lastRemote[hostId] = res.path;
+      if (res.path) { rememberPath('remote', res.path); persistUi({}); }
+    } catch (e) {
+      if (S.sftp.hostId !== hostId) return;
+      S.sftp.remote.loading = false;
+      S.sftp.remote.loaded = true;
+      S.sftp.remote.entries = [];
+      S.sftp.remote.selected = new Set();
+      S.sftp.remote.error = e && e.cancelled ? '已取消' : ((e && e.message) || '读取远程目录失败');
+      if (e && e.code === 'auth') showError(e); else if (!e.cancelled) showError(e);
+    }
+    renderSftp();
+  }
+
+  async function sftpLocalLoad(path) {
+    var l = S.sftp.local;
+    l.loading = true; l.error = '';
+    renderSftp();
+    try {
+      var res = await rpc('list-local', { path: path || '' });
+      S.sftp.local = {
+        path: res.isRoots ? '' : (res.path || ''), parent: res.parent, entries: res.entries || [], roots: res.roots || [],
+        selected: new Set(), loading: false, error: '', loaded: true, isRoots: !!res.isRoots
+      };
+      if (!res.isRoots) { rememberPath('local', res.path); persistUi({ localDir: res.path }); }
+    } catch (e) {
+      S.sftp.local.loading = false;
+      S.sftp.local.loaded = true;
+      S.sftp.local.error = (e && e.message) || '读取本地目录失败';
+      S.sftp.local.entries = [];
+      S.sftp.local.selected = new Set();
+    }
+    renderSftp();
+  }
+
+  function sftpEntryRowHtml(e, pane, iconClass) {
+    var st = pane === 'remote' ? S.sftp.remote : S.sftp.local;
+    var sel = st.selected.has(e.path);
+    var icon = e.isDir ? 'icon-dir' : (e.isSymlink ? 'icon-link' : 'icon-file');
+    var perm = pane === 'remote' ? '<span class="entry-perm">' + esc(e.permissions || '') + '</span>' : '';
+    var size = (!e.isDir && e.size !== undefined && e.size !== null) ? '<span class="entry-size meta">' + esc(fmtSize(e.size)) + '</span>' : '<span class="entry-size meta"></span>';
+    return '<div class="list-row' + (sel ? ' selected' : '') + '" data-act="sftp-row" data-pane="' + pane + '" data-path="' + esc(e.path) + '" data-dir="' + (e.isDir ? '1' : '0') + '">' +
+      '<span class="' + icon + '"></span><span class="name' + (e.isLink ? ' muted' : '') + '" title="' + esc(e.name) + '">' + esc(e.name) + '</span>' +
+      perm + size + '</div>';
+  }
+
+  function renderSftp() {
+    var root = $('#tab-sftp');
+    if (!root) return;
+    var hosts = S.state.config.sshServers || [];
+    var hostId = sftpActiveHostId();
+    if (!hosts.length) {
+      root.innerHTML = '<div class="empty"><div class="big">🗂️</div><div>还没有可连接的主机</div><p>请先在“主机”页添加主机。</p><button class="btn primary" data-act="new-host">＋ 添加主机</button></div>';
+      return;
+    }
+    if (hostId && !S.sftp.hostId) S.sftp.hostId = hostId;
+    var host = hostById(S.sftp.hostId);
+    var r = S.sftp.remote, l = S.sftp.local;
+    var html = '<div class="toolbar">' +
+      '<span class="small muted">主机</span>' +
+      '<select data-change="sftp-host" class="grow" title="选择主机">' + hosts.map(function (h) {
+        return '<option value="' + h.id + '"' + (h.id === S.sftp.hostId ? ' selected' : '') + '>' + esc(h.username + '@' + h.ip + ':' + h.port + ' [' + (h.tag || 'Default') + ']' + (h.description ? ' — ' + h.description : '')) + '</option>';
+      }).join('') + '</select>' +
+      '<button class="btn small primary" data-act="sftp-connect">连接 / 刷新</button>' +
+    '</div>';
+
+    html += '<datalist id="sftp-remote-history">' + S.sftp.remoteHistory.map(function (p) { return '<option value="' + esc(p) + '"></option>'; }).join('') + '</datalist>' +
+      '<datalist id="sftp-local-history">' + S.sftp.localHistory.map(function (p) { return '<option value="' + esc(p) + '"></option>'; }).join('') + '</datalist>';
+
+    // Remote pane
+    html += '<div class="pane"><div class="pane-head"><span class="pane-title">远端</span>' +
+      '<input class="path-input" id="sftp-remote-path" type="text" list="sftp-remote-history" autocomplete="off" value="' + esc(r.path || '') + '" placeholder="远程目录，留空表示主目录（~）" title="输入路径后按回车跳转；下拉可选择最近访问的目录">' +
+      '<button class="btn tiny" data-act="sftp-remote-go">转到</button>' +
+      '<button class="btn tiny" data-act="sftp-remote-up"' + (r.parent === null || r.parent === undefined ? ' disabled' : '') + ' title="上级目录">↑</button>' +
+      '<button class="btn tiny" data-act="sftp-remote-refresh" title="刷新">⟳</button></div>' +
+      '<div class="pane-tools">' +
+        '<button class="btn tiny primary" data-act="sftp-upload" title="把本地窗格选中的文件/目录上传到当前远端目录">↑ 上传所选</button>' +
+        '<button class="btn tiny" data-act="sftp-download" title="把远端选中的文件/目录下载到当前本地目录">↓ 下载所选</button>' +
+        '<button class="btn tiny" data-act="sftp-mkdir">新建文件夹</button>' +
+        '<button class="btn tiny" data-act="sftp-rename" title="重命名选中的单项">重命名</button>' +
+        '<button class="btn tiny danger" data-act="sftp-delete">删除</button>' +
+        '<button class="btn tiny" data-act="sftp-chmod" title="修改权限（如 755）">权限</button>' +
+        '<button class="btn tiny" data-act="sftp-terminal" title="在远端当前目录打开终端">终端</button>' +
+      '</div><div class="pane-list" id="sftp-remote-list">';
+    if (r.loading) html += '<div class="pane-msg"><span class="spinner"></span> 正在读取远程目录…</div>';
+    else if (r.error) html += '<div class="pane-msg err">' + esc(r.error) + '</div>';
+    else if (!r.loaded) html += '<div class="pane-msg">点击“连接 / 刷新”读取远程目录。</div>';
+    else if (!r.entries.length) html += '<div class="pane-msg">空目录</div>';
+    else html += r.entries.map(function (e) { return sftpEntryRowHtml(e, 'remote'); }).join('');
+    html += '</div></div>';
+
+    // Local pane
+    html += '<div class="pane"><div class="pane-head"><span class="pane-title">本地</span>' +
+      '<input class="path-input" id="sftp-local-path" type="text" list="sftp-local-history" autocomplete="off" value="' + esc(l.isRoots ? '' : (l.path || '')) + '" placeholder="本地目录（项目内路径可直接访问；其他目录需授予 process:powershell 或 fs.read）" title="输入路径后按回车跳转；下拉可选择最近访问的目录">' +
+      '<button class="btn tiny" data-act="sftp-local-go">转到</button>' +
+      '<button class="btn tiny" data-act="sftp-local-up"' + (l.parent === null || l.parent === undefined || l.isRoots ? ' disabled' : '') + ' title="上级目录">↑</button>' +
+      '<button class="btn tiny" data-act="sftp-local-browse" title="使用系统目录选择框">浏览…</button>' +
+      '<button class="btn tiny" data-act="sftp-local-refresh" title="刷新">⟳</button></div>' +
+      '<div class="pane-tools">' +
+        '<button class="btn tiny" data-act="sftp-local-project" title="跳转到当前项目根目录">项目根目录</button>' +
+        '<button class="btn tiny" data-act="sftp-local-drives" title="显示磁盘根目录">磁盘根</button>' +
+        '<span class="spacer"></span><span class="small muted" title="按住 Ctrl 点击可多选">Ctrl+点击 多选</span>' +
+      '</div><div class="pane-list" id="sftp-local-list">';
+    if (l.loading) html += '<div class="pane-msg"><span class="spinner"></span> 正在读取本地目录…</div>';
+    else if (l.error) html += '<div class="pane-msg err">' + esc(l.error) + '</div><div class="pane-msg"><button class="btn tiny" data-act="sftp-local-drives">查看磁盘根目录</button> <button class="btn tiny" data-act="sftp-local-project">打开项目根目录</button></div>';
+    else if (l.isRoots) html += l.roots.map(function (rt) {
+      return '<div class="list-row" data-act="sftp-local-go-path" data-path="' + esc(rt.path) + '"><span class="icon-dir"></span><span class="name">' + esc(rt.name) + ' (' + esc(rt.path) + ')</span></div>';
+    }).join('') || '<div class="pane-msg">没有可用的磁盘。</div>';
+    else if (!l.loaded) html += '<div class="pane-msg">尚未加载本地目录。</div>';
+    else if (!l.entries.length) html += '<div class="pane-msg">空目录</div>';
+    else html += l.entries.map(function (e) { return sftpEntryRowHtml(e, 'local'); }).join('');
+    html += '</div></div>';
+
+    html += '<div class="small muted">提示：单击选择，Ctrl+点击多选；“↑ 上传所选”把本地选中项上传到当前远端目录；“↓ 下载所选”把远端选中项下载到当前本地目录。' +
+      (host ? ' 当前主机：' + esc(hostTitle(host)) : '') + '</div>';
+    root.innerHTML = html;
+  }
+
+  function sftpSelectedEntries(pane) {
+    var st = pane === 'remote' ? S.sftp.remote : S.sftp.local;
+    return (st.entries || []).filter(function (e) { return st.selected.has(e.path); });
+  }
+
+  async function sftpDoUpload() {
+    var hostId = S.sftp.hostId;
+    if (!hostId) return;
+    var picked = sftpSelectedEntries('local');
+    if (!picked.length) { toast('请先在本地窗格选择要上传的文件或目录（Ctrl+点击可多选）。', 'warn'); return; }
+    try {
+      var res = await withAuth(function () {
+        return rpc('sftp-upload', { hostId: hostId, localPaths: picked.map(function (e) { return e.path; }), remoteDir: S.sftp.remote.path || '' }, 60000);
+      });
+      toast('上传任务 #' + res.jobId + ' 已开始', 'success');
+    } catch (e) { if (!e.cancelled) showError(e); }
+  }
+
+  async function sftpDoDownload() {
+    var hostId = S.sftp.hostId;
+    if (!hostId) return;
+    var picked = sftpSelectedEntries('remote');
+    if (!picked.length) { toast('请先在远端窗格选择要下载的文件或目录。', 'warn'); return; }
+    if (S.sftp.local.isRoots || !S.sftp.local.path) { toast('请先在本地窗格选择保存目录。', 'warn'); return; }
+    var localDir = S.sftp.local.path;
+    try {
+      var res = await withAuth(function () {
+        return rpc('sftp-download', { hostId: hostId, items: picked.map(function (e) { return { path: e.path, isDir: e.isDir }; }), localDir: localDir }, 600000);
+      });
+      toast('已下载 ' + res.count + ' 项到 ' + res.localDir, 'success');
+      await sftpLocalLoad(localDir);
+    } catch (e) { if (!e.cancelled) showError(e); }
+  }
+
+  // ---------------------------------------------------------------------
+  // Hot reload tab
+  // ---------------------------------------------------------------------
+
+  function hotLog(level, text) {
+    S.hot.log.push({ ts: nowSec(), level: level, text: text });
+    if (S.hot.log.length > 200) S.hot.log.splice(0, S.hot.log.length - 200);
+  }
+
+  function hotActiveHostId() {
+    var hosts = S.state.config.sshServers || [];
+    if (S.hot.hostId && hosts.some(function (h) { return h.id === S.hot.hostId; })) return S.hot.hostId;
+    if (S.state.hot && S.state.hot.lastHostId && hosts.some(function (h) { return h.id === S.state.hot.lastHostId; })) return S.state.hot.lastHostId;
+    if (S.state.ui.selectedHost && hosts.some(function (h) { return h.id === S.state.ui.selectedHost; })) return S.state.ui.selectedHost;
+    return hosts.length ? hosts[0].id : null;
+  }
+
+  function renderHot() {
+    var root = $('#tab-hot');
+    if (!root) return;
+    var hosts = S.state.config.sshServers || [];
+    if (!hosts.length) {
+      root.innerHTML = '<div class="empty"><div class="big">♨</div><div>还没有可连接的主机</div><p>请先在“主机”页添加主机。</p><button class="btn primary" data-act="new-host">＋ 添加主机</button></div>';
+      return;
+    }
+    var hostId = hotActiveHostId();
+    if (hostId && !S.hot.hostId) S.hot.hostId = hostId;
+    var env = S.hot.env;
+    var tool = (env && env.tool) || S.state.hot || {};
+    var hasTool = (tool.toolArchive && tool.toolArchive.length) || (tool.toolParts && tool.toolParts.length);
+    var busy = S.hot.busy;
+    var html = '<div class="toolbar"><span class="small muted">主机</span>' +
+      '<select data-change="hot-host" class="grow">' + hosts.map(function (h) {
+        return '<option value="' + h.id + '"' + (h.id === S.hot.hostId ? ' selected' : '') + '>' + esc(h.username + '@' + h.ip + ':' + h.port + ' [' + (h.tag || 'Default') + ']') + '</option>';
+      }).join('') + '</select>' +
+      '<button class="btn small primary" data-act="hot-load-env"' + (busy ? ' disabled' : '') + '>检查环境 / 刷新进程</button></div>';
+
+    // Step 1: tool pack
+    html += '<div class="step-card mb8"><div class="row wrap"><span class="step-no">1</span><b>Arthas 工具包</b>' +
+      (env ? (env.arthasReady ? '<span class="badge ok">远端已就绪</span>' : '<span class="badge warn">远端未初始化</span>') : '<span class="badge">尚未检查</span>') +
+      '<span class="spacer"></span><span class="small muted">本地：' + (hasTool ? (tool.toolArchive ? esc(tool.toolArchive) : ('已下载 ' + (tool.toolParts || []).length + ' 个分片')) : '未准备') + '</span></div>' +
+      '<div class="row wrap mt8">' +
+        '<button class="btn small" data-act="hot-download"' + (busy ? ' disabled' : '') + ' title="从 arthas.aliyun.com 镜像下载约 17 MB 的 arthas-packaging zip">① 下载 Arthas 工具包（~17MB）</button>' +
+        '<button class="btn small" data-act="hot-pick-archive"' + (busy ? ' disabled' : '') + ' title="选择本地的 arthas-packaging-*.zip 或 .tar.gz">② 选择本地压缩包…</button>' +
+        '<button class="btn small primary" data-act="hot-upload"' + (busy || !hasTool ? ' disabled' : '') + ' title="上传到 /tmp/EasyDeploy/tool 并解压到 arthas-bin">③ 上传并初始化</button>' +
+        (hasTool ? '<button class="btn small ghost" data-act="hot-clear-archive"' + (busy ? ' disabled' : '') + '>清除本地包</button>' : '') +
+        (busy ? '<span class="busy-note"><span class="spinner"></span>' + esc(busy) + '</span>' : '') +
+      '</div>' +
+      '<div class="hint small muted mt4">工具包会解压到 <span class="mono">/tmp/EasyDeploy/tool/arthas-bin</span>（与 easy-deploy 相同的目录约定），远端需要 unzip 或 jar 之一用于解压。</div>' +
+    '</div>';
+
+    // Step 2: processes
+    html += '<div class="step-card mb8"><div class="row wrap"><span class="step-no">2</span><b>Java 进程（jps）</b>' +
+      (env && env.warning ? '<span class="badge warn">jps 警告</span>' : '') + '</div>';
+    if (!env) {
+      html += '<div class="pane-msg">点击上方“检查环境 / 刷新进程”查看远端 Java 进程。</div>';
+    } else {
+      if (env.warning) html += '<div class="hint-box warn mt4">' + esc(env.warning) + '</div>';
+      var procs = env.processes || [];
+      if (!procs.length) {
+        html += '<div class="pane-msg">没有发现 Java 进程（或远端缺少 jps）。</div>';
+      } else {
+        html += '<div class="list mt8">' + procs.map(function (p) {
+          var chosen = S.hot.selectedPid === p.pid;
+          return '<div class="list-row' + (chosen ? ' selected' : '') + '">' +
+            '<span class="dot ' + (p.attached ? 'success' : '') + '"></span>' +
+            '<span class="name"><span class="mono">' + esc(p.pid) + '</span> ' + esc(p.name) + '</span>' +
+            (p.attached ? '<span class="badge ok">已 Attach :' + esc(p.httpPort) + '</span>' : '<span class="badge">未 Attach</span>') +
+            '<button class="btn tiny primary" data-act="hot-attach" data-pid="' + esc(p.pid) + '"' + (busy ? ' disabled' : '') + '>' + (p.attached ? '重新 Attach' : 'Attach') + '</button>' +
+            '<button class="btn tiny' + (chosen ? ' primary' : '') + '" data-act="hot-select-pid" data-pid="' + esc(p.pid) + '" data-port="' + (p.httpPort || '') + '" title="设为热更新目标进程">' + (chosen ? '✓ 目标' : '选为目标') + '</button>' +
+          '</div>';
+        }).join('') + '</div>';
+      }
+      html += '<div class="hint small muted mt4">Attach 使用 <span class="mono">arthas-boot.jar -attach-only &lt;pid&gt; --telnet-port &lt;http+1&gt; --http-port &lt;http&gt;</span>，默认 HTTP 端口 ' + esc(env.suggestedPort || 3658) + '，端口会记录在 <span class="mono">/tmp/EasyDeploy/proc/&lt;pid&gt;</span>。</div>';
+    }
+    html += '</div>';
+
+    // Step 3: class retransform
+    html += '<div class="step-card mb8"><div class="row wrap"><span class="step-no">3</span><b>热更新类（retransform）</b>' +
+      '<span class="spacer"></span><span class="small">' + (S.hot.selectedPid ? ('目标进程：<span class="mono">' + esc(S.hot.selectedPid) + '</span>' + (S.hot.selectedPort ? (' :' + esc(S.hot.selectedPort)) : '（端口在 Attach 时确定）')) : '<span class="muted">未选择目标进程</span>') + '</span></div>' +
+      '<div class="row wrap mt8"><input id="hot-class-query" type="text" class="grow" placeholder="输入类名，例如 OrderService 或 com.acme.Order" value="' + esc(S.hot.classesFor) + '" data-input="hot-query">' +
+      '<button class="btn small" data-act="hot-search">搜索已编译的类</button></div>' +
+      '<div class="hint small muted mt4">在项目已编译的输出目录（target/classes、build/classes、classes）中查找 .class 文件，上传到 <span class="mono">/tmp/EasyDeploy/classes/&lt;module&gt;/&lt;package&gt;/</span> 后调用 Arthas retransform。</div>';
+    if (S.hot.classes.length) {
+      html += '<div class="list mt8" style="max-height:180px;overflow:auto">' + S.hot.classes.map(function (c) {
+        var chosen = S.hot.selectedClass && S.hot.selectedClass.abs === c.abs;
+        return '<div class="list-row' + (chosen ? ' selected' : '') + '" data-act="hot-select-class" data-abs="' + esc(c.abs) + '" style="cursor:pointer">' +
+          '<span class="name"><span class="mono">' + esc(c.className) + '</span></span><span class="meta">' + esc(c.module) + '</span></div>';
+      }).join('') + '</div>' +
+      '<div class="row mt8"><button class="btn primary" data-act="hot-retransform"' + (busy || !S.hot.selectedPid || !S.hot.selectedClass ? ' disabled' : '') + '>♨ 热更新选中类</button>' +
+      '<span class="small muted">' + (S.hot.selectedClass ? esc(S.hot.selectedClass.rel) : '请选择一个类') + '</span></div>';
+    } else if (S.hot.classesFor) {
+      html += '<div class="pane-msg">没有找到匹配“' + esc(S.hot.classesFor) + '”的已编译类。请确认项目已编译。</div>';
+    }
+    html += '</div>';
+
+    // Hot log
+    html += '<div class="step-card"><div class="row"><b>操作记录</b><span class="spacer"></span><button class="btn tiny ghost" data-act="hot-clear-log">清空</button></div>' +
+      '<div class="log" style="max-height:140px;min-height:48px;margin:6px 0 0">' +
+      (S.hot.log.length ? S.hot.log.map(function (l) { return logLineHtml({ ts: l.ts, level: l.level, text: l.text }); }).join('') : '<div class="empty-log">暂无记录。</div>') +
+      '</div></div>';
+
+    root.innerHTML = html;
+  }
+
+  async function hotLoadEnv() {
+    var hostId = hotActiveHostId();
+    if (!hostId) return;
+    S.hot.hostId = hostId;
+    S.hot.loading = true;
+    renderHot();
+    try {
+      var res = await withAuth(function () { return rpc('hot-env', { hostId: hostId }, 120000); });
+      S.hot.env = res;
+      if (res.tool) S.state.hot = res.tool;
+      // Restore the last selected process if it still exists.
+      if (!S.hot.selectedPid) {
+        var last = S.state.hot && S.state.hot.lastHostId === hostId ? S.state.hot.lastPid : null;
+        var procs = res.processes || [];
+        var pick = procs.find(function (p) { return p.pid === last; }) || procs.find(function (p) { return p.attached; });
+        if (pick) { S.hot.selectedPid = pick.pid; S.hot.selectedPort = pick.httpPort || null; }
+      }
+      if (!res.arthasReady) hotLog('warn', '远端尚未初始化 Arthas 工具包（/tmp/EasyDeploy/tool/arthas-bin/arthas-boot.jar 不存在）。');
+      else hotLog('info', '已连接主机并检查 Arthas 环境，共发现 ' + (res.processes || []).length + ' 个 Java 进程。');
+    } catch (e) {
+      if (!e.cancelled) showError(e);
+    }
+    S.hot.loading = false;
+    renderHot();
+  }
+
+  async function hotBusy(label, fn) {
+    if (S.hot.busy) return;
+    S.hot.busy = label;
+    renderHot();
+    try {
+      await fn();
+    } catch (e) {
+      if (!e.cancelled) { showError(e); hotLog('error', e.message || String(e)); }
+    }
+    S.hot.busy = '';
+    renderHot();
+  }
+
+  async function hotAttachPrompt(pid) {
+    var env = S.hot.env || {};
+    var def = S.hot.selectedPort || env.suggestedPort || 3658;
+    var val = await promptModal('Attach Arthas — PID ' + pid, '本机回连的 HTTP 端口（Telnet 端口为 HTTP + 1）', String(def), {
+      inputType: 'number', min: 1024, max: 60000, okLabel: 'Attach',
+      hint: '会执行 java -jar /tmp/EasyDeploy/tool/arthas-bin/arthas-boot.jar -attach-only ' + pid + ' --telnet-port <端口+1> --http-port <端口>。已 Attach 的进程会直接复用原端口。',
+      validate: function (v) { var n = parseInt(v, 10); return (n >= 1024 && n <= 60000) ? '' : '端口必须在 1024–60000 之间。'; }
+    });
+    if (val === null) return;
+    var port = parseInt(val, 10);
+    await hotBusy('正在 Attach 进程 ' + pid + '…', async function () {
+      var hostId = S.hot.hostId;
+      var res = await withAuth(function () { return rpc('hot-attach', { hostId: hostId, pid: pid, httpPort: port }, 180000); });
+      S.hot.selectedPid = pid;
+      S.hot.selectedPort = res.httpPort;
+      hotLog('info', 'Attach process [' + pid + '] successful' + (res.already ? '（已存在）' : '') + ', http port ' + res.httpPort + (res.already ? '' : ', telnet port ' + (res.httpPort + 1)));
+      S.hot.env = null;
+      S.hot.loading = true;
+      try {
+        var env = await rpc('hot-env', { hostId: hostId }, 120000);
+        S.hot.env = env;
+      } catch (e2) { showError(e2); }
+      S.hot.loading = false;
+    });
+  }
+
+  async function hotSearchClasses() {
+    var q = S.hot.classesFor;
+    if (!q) { toast('请输入类名关键字。', 'warn'); return; }
+    try {
+      var res = await rpc('hot-classes', { query: q });
+      S.hot.classes = res.files || [];
+      if (S.hot.selectedClass && !S.hot.classes.some(function (c) { return c.abs === S.hot.selectedClass.abs; })) S.hot.selectedClass = null;
+      if (!S.hot.classes.length) hotLog('warn', '没有找到匹配“' + q + '”的已编译类。');
+    } catch (e) { showError(e); S.hot.classes = []; }
+    renderHot();
+  }
+
+  async function hotRetransform() {
+    var c = S.hot.selectedClass;
+    var pid = S.hot.selectedPid;
+    if (!c) { toast('请先搜索并选择一个类。', 'warn'); return; }
+    if (!pid) { toast('请先在上方选择一个目标 Java 进程，必要时先 Attach。', 'warn'); return; }
+    await hotBusy('正在热更新 ' + c.className + '…', async function () {
+      var hostId = S.hot.hostId;
+      var res = await withAuth(function () {
+        return rpc('hot-retransform', { hostId: hostId, pid: pid, classFile: c.abs, httpPort: S.hot.selectedPort || undefined }, 180000);
+      });
+      S.hot.selectedPort = res.httpPort || S.hot.selectedPort;
+      hotLog('info', 'Arthas Retransform Success: ' + res.className + ' → ' + res.remotePath);
+      toast('Class update successfully: ' + res.className, 'success');
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Export / import / clean
+  // ---------------------------------------------------------------------
+
+  function openExportModal() {
+    var st = S.state.settings || {};
+    openModal({
+      title: '导出配置', size: 'narrow',
+      render: function (body) {
+        body.innerHTML = '<div class="hint-box">导出的内容会被加密（AES-128-CBC），文件格式与 easy-deploy 的导入导出兼容。</div>' +
+          '<div class="field"><span class="lbl">导出密码 *</span><input id="ex-password" type="password" autocomplete="off" placeholder="导入时需要输入相同密码"></div>' +
+          '<div class="small muted">当前导出选项（可在设置中修改）：' +
+            '<div class="mt4">主机 ' + (S.state.config.sshServers || []).length + ' 台' +
+            ' · 命令 ' + (st.exportCommands ? '包含' : '不包含') +
+            ' · 上传配置 ' + (st.exportProfiles ? '包含' : '不包含') +
+            ' · 服务器标签 ' + (st.exportTags ? '包含' : '不包含') + '</div></div>' +
+          '<div class="hint small muted mt8">导出不包含部署分组（与 easy-deploy 格式保持一致）。</div>';
+      },
+      footer: function (foot) {
+        foot.innerHTML = '<button class="btn" data-act="modal-close">取消</button><button class="btn primary" data-act="export-run">导出并保存…</button>';
+      }
+    });
+  }
+
+  function defaultExportName() {
+    var st = S.state.settings || {};
+    var n = (st.defaultExportPath || '').trim();
+    if (!n) return 'EasyDeploy@' + S.state.version + '.json';
+    return n;
+  }
+
+  async function runExport() {
+    var pw = $('#ex-password').value;
+    if (!pw) { toast('请输入导出密码。', 'warn'); return; }
+    var m = topModal();
+    try {
+      m.setTitle('正在导出…');
+      var res = await rpc('export', { password: pw }, 60000);
+      if (typeof api.saveFile !== 'function') {
+        m.close();
+        toast('当前 IDE 不支持保存文件对话框，无法写出导出文件。', 'error');
+        return;
+      }
+      var bytes = b64ToBytes(res.dataBase64);
+      var chosen = await api.saveFile({ name: defaultExportName(), data: bytes, filters: [{ name: 'Easy Deploy 配置', extensions: ['json'] }] });
+      m.close();
+      if (chosen) toast('已导出 ' + res.hosts + ' 台主机的配置到 ' + chosen, 'success');
+      else toast('已取消保存导出文件', 'warn');
+    } catch (e) {
+      m.setTitle('导出配置');
+      showError(e);
+    }
+  }
+
+  function openImportModal() {
+    S.importData = null;
+    openModal({
+      title: '导入配置', size: 'wide',
+      render: function (body) { renderImportStep(body, null); },
+      footer: function (foot) { renderImportFooter(foot); }
+    });
+  }
+
+  function renderImportStep(body, preview) {
+    var html = '<div class="hint-box">选择由 Easy Deploy / easy-deploy 导出的加密配置文件（*.json），输入导出时设置的密码后先预览再导入。</div>' +
+      '<div class="field"><span class="lbl">配置文件</span><div class="field-row">' +
+        '<input id="im-file" type="text" readonly value="' + esc(S.importData ? S.importData.name : '') + '" placeholder="尚未选择文件">' +
+        '<button class="btn small" data-act="import-pick">选择文件…</button>' +
+      '</div></div>' +
+      '<div class="field"><span class="lbl">解密密码 *</span><input id="im-password" type="password" autocomplete="off" placeholder="导出时设置的密码"></div>';
+    if (preview) {
+      html += '<div class="section-title">导入预览 <span class="badge">版本 ' + esc(preview.version || '未知') + '</span></div>' +
+        '<div class="small muted mb8">主机 ' + preview.hosts.length + ' 台 · 命令 ' + preview.totalCommands + ' 条 · 上传配置 ' + preview.totalProfiles + ' 个' +
+          (preview.serverTags && preview.serverTags.length ? ' · 标签：' + preview.serverTags.map(esc).join('、') : '') + '</div>';
+      if (preview.hosts.length) {
+        html += '<div class="list">' + preview.hosts.map(function (h) {
+          return '<div class="list-row"><span class="name"><span class="mono">' + esc(h.username + '@' + h.address) + '</span> ' + (h.description ? esc(h.description) : '') + '</span>' +
+            '<span class="badge tag">' + esc(h.tag || 'Default') + '</span>' +
+            (h.hasProxy ? '<span class="badge">代理</span>' : '') +
+            (h.authType === 2 ? '<span class="badge">密钥</span>' : '<span class="badge">密码</span>') +
+            '<span class="meta">命令 ' + h.commands + ' · 上传 ' + h.profiles + '</span></div>';
+        }).join('') + '</div>';
+      } else {
+        html += '<div class="hint-box warn">文件里没有可导入的主机。</div>';
+      }
+    }
+    body.innerHTML = html;
+  }
+
+  function renderImportFooter(foot) {
+    foot.innerHTML = '<button class="btn" data-act="modal-close">取消</button>' +
+      '<button class="btn" data-act="import-preview">解密并预览</button>' +
+      '<button class="btn primary" data-act="import-commit"' + (S.importPreview ? '' : ' disabled') + '>确认导入</button>';
+  }
+
+  async function importPick() {
+    if (typeof api.openFile !== 'function') { toast('当前 IDE 不支持打开文件对话框。', 'error'); return; }
+    try {
+      var f = await api.openFile({ filters: [{ name: 'Easy Deploy 配置', extensions: ['json'] }] });
+      if (!f) return;
+      var bytes = f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data);
+      S.importData = { name: f.name || 'config.json', base64: bytesToB64(bytes) };
+      S.importPreview = null;
+      var m = topModal();
+      renderImportStep(m.body, null);
+      renderImportFooter(m.foot);
+    } catch (e) { showError({ message: '读取文件失败：' + (e && e.message ? e.message : e) }); }
+  }
+
+  async function importPreview() {
+    if (!S.importData) { toast('请先选择要导入的配置文件。', 'warn'); return; }
+    var pw = $('#im-password').value;
+    if (!pw) { toast('请输入解密密码。', 'warn'); return; }
+    try {
+      var res = await rpc('import-preview', { dataBase64: S.importData.base64, password: pw }, 60000);
+      S.importPreview = res.preview;
+      var m = topModal();
+      m.setTitle('导入配置 — 预览');
+      renderImportStep(m.body, res.preview);
+      renderImportFooter(m.foot);
+      var p = $('#im-password', m.body);
+      if (p) p.value = pw;
+    } catch (e) { showError(e); }
+  }
+
+  async function importCommit() {
+    try {
+      var res = await rpc('import-commit', {}, 60000);
+      if (res.state) applyState(res.state);
+      var m = topModal();
+      if (m) m.close();
+      var s = res.summary || {};
+      var html = '<div class="kv">' +
+        '<span class="k">新增主机</span><span class="v">' + (s.servers || 0) + '</span>' +
+        '<span class="k">新增命令</span><span class="v">' + (s.commands || 0) + '</span>' +
+        '<span class="k">新增上传配置</span><span class="v">' + (s.profiles || 0) + '</span>' +
+        '<span class="k">新增标签</span><span class="v">' + (s.tags || 0) + '</span>' +
+      '</div>';
+      if (s.skipped && s.skipped.length) html += '<div class="hint-box warn mt8"><b>已跳过：</b><br>' + s.skipped.map(esc).join('<br>') + '</div>';
+      if (s.warnings && s.warnings.length) html += '<div class="hint-box mt8"><b>提示：</b><br>' + s.warnings.map(esc).join('<br>') + '</div>';
+      openModal({
+        title: '导入完成', size: 'narrow', focus: false,
+        render: function (body) { body.innerHTML = html; },
+        footer: function (foot, mm) { foot.innerHTML = '<button class="btn primary" data-act="modal-close">完成</button>'; void mm; }
+      });
+      toast('配置导入完成', 'success');
+    } catch (e) { showError(e); }
+  }
+
+  function openCleanModal() {
+    openModal({
+      title: '清除全部配置', size: 'narrow',
+      render: function (body) {
+        body.innerHTML = '<div class="hint-box err">此操作会删除所有主机、命令、上传配置、部署分组并重置标签，且无法撤销。建议先导出备份。</div>' +
+          '<div class="field"><span class="lbl">请输入 <span class="mono">Clean All Configuration</span> 以确认</span>' +
+          '<input id="clean-phrase" type="text" autocomplete="off" placeholder="Clean All Configuration"></div>';
+      },
+      footer: function (foot) {
+        foot.innerHTML = '<button class="btn" data-act="modal-close">取消</button><button class="btn danger" data-act="clean-run">清除全部配置</button>';
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------
+  // Action registry (event delegation)
+  // ---------------------------------------------------------------------
+
+  var ACTIONS = {
+    // toolbar / tabs
+    'tab': function (el) {
+      setTab(el.getAttribute('data-tab'));
+      if (S.tab === 'sftp' && S.sftp.hostId && !S.sftp.remote.loaded && !S.sftp.remote.loading) sftpConnect(S.sftp.hostId);
+    },
+    'refresh': async function () {
+      try { applyState(await rpc('ready')); } catch (e) { showError(e); }
+      if (S.tab === 'sftp' && S.sftp.hostId) sftpConnect(S.sftp.hostId);
+      toast('已刷新', 'success');
+    },
+    'settings': function () { rpc('open-settings', {}).catch(showError); },
+    'modal-close': function () { if (topModal()) topModal().close(); },
+
+    // hosts
+    'new-host': function () { currentEditingHost = null; openHostEditor(null); },
+    'select-host': function (el) {
+      var id = parseInt(el.getAttribute('data-id'), 10);
+      persistUi({ selectedHost: id });
+      $$('#tab-hosts .host-row').forEach(function (row) { row.classList.toggle('selected', parseInt(row.getAttribute('data-id'), 10) === id); });
+    },
+    'host-filter-clear': function () { S.hostFilter.tag = ''; S.hostFilter.search = ''; renderHosts(); },
+    'tags-manage': function () { openTagsModal(); },
+    'tag-add': async function () {
+      var inp = $('#tag-new');
+      var v = inp ? inp.value.trim() : '';
+      if (!v) { toast('请输入标签名。', 'warn'); return; }
+      try { await mutate('add-tag', { tag: v }); openTagsModal(); } catch (e) { showError(e); }
+    },
+    'tag-remove': async function (el) {
+      var tag = el.getAttribute('data-tag');
+      var ok = await confirmModal('删除标签', '确定删除标签“' + tag + '”吗？使用该标签的主机会归入 Default。', '删除', true);
+      if (!ok) return;
+      try { await mutate('remove-tag', { tag: tag }); openTagsModal(); } catch (e) { showError(e); }
+    },
+    'host-menu': function (el) { openHostMenu(parseInt(el.getAttribute('data-id'), 10)); },
+    'host-edit': function (el) {
+      var h = hostById(parseInt(el.getAttribute('data-id'), 10));
+      if (topModal()) topModal().close();
+      if (h) { currentEditingHost = h; openHostEditor(h); }
+    },
+    'he-browse-key': async function () {
+      try {
+        var res = await rpc('pick-file', { title: '选择 SSH 私钥文件' });
+        if (res && res.path) $('#he-key').value = res.path;
+      } catch (e) { showError(e); }
+    },
+    'he-save': function () { saveHostEditor(); },
+    'host-clear-secret': async function (el) {
+      var id = parseInt(el.getAttribute('data-id'), 10);
+      try {
+        await mutate('clear-secret', { hostId: id });
+        toast('已清除该主机的会话密码与已保存凭据', 'success');
+        if (topModal() && topModal().key === 'host-editor') { var hh = hostById(id); currentEditingHost = hh; openHostEditor(hh); }
+        else if (topModal() && topModal().key === 'host-menu') { openHostMenu(id); }
+      } catch (e) { showError(e); }
+    },
+    'host-test': async function (el) {
+      var id = parseInt(el.getAttribute('data-id'), 10);
+      if (topModal()) topModal().close();
+      toast('正在测试连接…');
+      try {
+        var res = await rpc('test-connection', { hostId: id }, 60000);
+        if (res.ok) toast('连接成功（' + res.latencyMs + ' ms）', 'success');
+        else toast('连接失败：' + (res.message || '未知错误'), 'error', 6000);
+      } catch (e) { showError(e); }
+    },
+    'host-delete': async function (el) {
+      var id = parseInt(el.getAttribute('data-id'), 10);
+      var h = hostById(id);
+      var ok = true;
+      if (S.state.settings.confirmBeforeDelete !== false) {
+        ok = await confirmModal('删除主机', '确定删除主机 ' + (h ? hostTitle(h) : ('#' + id)) + ' 吗？\n它的命令、上传配置也会一并删除，并从部署分组中移除。', '删除', true);
+      }
+      if (!ok) return;
+      try {
+        await mutate('delete-host', { id: id });
+        if (S.sftp.hostId === id) { S.sftp.hostId = null; S.sftp.remote.loaded = false; S.sftp.remote.path = ''; }
+        if (S.hot.hostId === id) { S.hot.hostId = null; S.hot.env = null; }
+        toast('主机已删除', 'success');
+      } catch (e) { showError(e); }
+    },
+    'terminal': async function (el) {
+      var id = parseInt(el.getAttribute('data-id'), 10);
+      if (topModal()) topModal().close();
+      try {
+        await withAuth(function () { return rpc('terminal', { hostId: id }); });
+        toast('终端已打开', 'success');
+      } catch (e) { if (!e.cancelled) showError(e); }
+    },
+    'open-sftp': function (el) {
+      var id = parseInt(el.getAttribute('data-id'), 10);
+      if (topModal()) topModal().close();
+      S.sftp.hostId = id;
+      S.sftp.remote.loaded = false;
+      persistUi({ selectedHost: id, tab: 'sftp' });
+      setTab('sftp', true);
+      sftpConnect(id);
+    },
+    'hot-open-host': function (el) {
+      var id = parseInt(el.getAttribute('data-id'), 10);
+      if (topModal()) topModal().close();
+      S.hot.hostId = id;
+      S.hot.env = null;
+      S.hot.selectedPid = null;
+      S.hot.selectedPort = null;
+      persistUi({ selectedHost: id, tab: 'hot' });
+      setTab('hot', true);
+    },
+
+    // upload picker / profile editor
+    'upload-picker': function (el) {
+      openUploadPicker(parseInt(el.getAttribute('data-id'), 10));
+    },
+    'upload-run': async function (el) {
+      var hostId = parseInt(el.getAttribute('data-host'), 10);
+      var profileId = parseInt(el.getAttribute('data-id'), 10);
+      try {
+        var res = await withAuth(function () { return rpc('upload', { hostId: hostId, profileId: profileId }, 60000); });
+        if (topModal()) topModal().close();
+        toast('上传任务 #' + res.jobId + ' 已开始', 'success');
+      } catch (e) { if (!e.cancelled) showError(e); }
+    },
+    'profile-new': function (el) {
+      openProfileEditor(null, parseInt(el.getAttribute('data-host'), 10));
+    },
+    'profile-edit': function (el) {
+      var p = profileById(parseInt(el.getAttribute('data-id'), 10));
+      if (p) openProfileEditor(p, p.sshId);
+    },
+    'profile-duplicate': function (el) {
+      var p = profileById(parseInt(el.getAttribute('data-id'), 10));
+      if (!p) return;
+      var copy = JSON.parse(JSON.stringify(p));
+      copy.id = 0; copy.uid = ''; copy.name = p.name + ' Copy'; copy.commandId = p.postCommandId ? null : p.commandId;
+      openProfileEditor(copy, p.sshId);
+    },
+    'profile-delete': async function (el) {
+      var id = parseInt(el.getAttribute('data-id'), 10);
+      var p = profileById(id);
+      var ok = true;
+      if (S.state.settings.confirmBeforeDelete !== false) ok = await confirmModal('删除上传配置', '确定删除上传配置“' + (p ? p.name : ('#' + id)) + '”吗？部署分组中的相关条目也会被移除。', '删除', true);
+      if (!ok) return;
+      try {
+        await mutate('delete-profile', { id: id });
+        if (S.state.ui.selectedHost) await refreshUploadPicker(S.state.ui.selectedHost);
+      } catch (e) { showError(e); }
+    },
+    'pe-remove': function (el) {
+      syncProfileDraftFromDom();
+      profileDraft.entries.splice(parseInt(el.getAttribute('data-index'), 10), 1);
+      refreshProfileEditor();
+    },
+    'pe-add-empty': function () {
+      syncProfileDraftFromDom();
+      profileDraft.entries.push({ path: '', useRegex: false });
+      refreshProfileEditor();
+    },
+    'pe-add-file': async function () {
+      syncProfileDraftFromDom();
+      try {
+        var res = await rpc('pick-file', { title: '选择要上传的文件' });
+        if (res && res.path) { profileDraft.entries.push({ path: res.path, useRegex: false }); refreshProfileEditor(); }
+      } catch (e) { showError(e); }
+    },
+    'pe-add-dir': async function () {
+      syncProfileDraftFromDom();
+      try {
+        var res = await rpc('pick-directory', { title: '选择要上传的目录' });
+        if (res && res.path) { profileDraft.entries.push({ path: res.path, useRegex: false }); refreshProfileEditor(); }
+      } catch (e) { showError(e); }
+    },
+    'pe-paste': async function () {
+      syncProfileDraftFromDom();
+      var text = await promptModal('粘贴多行路径', '每行一个本地文件或目录（也可以写 path::1 表示正则条目）', '', { multiline: true, rows: 5, okLabel: '添加' });
+      if (text === null) return;
+      parseFileEntries(text).forEach(function (e) { profileDraft.entries.push(e); });
+      refreshProfileEditor();
+    },
+    'pe-add-from-project': async function () {
+      syncProfileDraftFromDom();
+      var root = S.state.projectRoot;
+      if (!root) { toast('当前没有打开的项目。', 'warn'); return; }
+      var rel = await promptModal('添加项目内路径', '项目根目录：' + root + '\n输入相对于项目根目录的文件或目录（留空表示整个项目目录）', '', { placeholder: '例如 target/app.jar 或 dist' });
+      if (rel === null) return;
+      rel = rel.trim().replace(/^[\\/]+/, '');
+      var p = rel ? (root.replace(/[\\/]+$/, '') + '/' + rel) : root;
+      profileDraft.entries.push({ path: p, useRegex: false });
+      refreshProfileEditor();
+    },
+    'profile-save': function () { saveProfileEditor(); },
+
+    // commands
+    'command-picker': function (el) { openCommandPicker(parseInt(el.getAttribute('data-id'), 10)); },
+    'cmd-new': function (el) {
+      commandEditingId = null;
+      openCommandEditor(null, parseInt(el.getAttribute('data-host'), 10));
+    },
+    'cmd-edit': function (el) {
+      var c = commandById(parseInt(el.getAttribute('data-id'), 10));
+      if (!c) return;
+      commandEditingId = c.id;
+      openCommandEditor(c, parseInt(el.getAttribute('data-host'), 10));
+    },
+    'cmd-duplicate': function (el) {
+      var c = commandById(parseInt(el.getAttribute('data-id'), 10));
+      if (!c) return;
+      var copy = JSON.parse(JSON.stringify(c));
+      copy.id = 0; copy.uid = ''; copy.title = c.title + ' Copy';
+      commandEditingId = null;
+      openCommandEditor(copy, parseInt(el.getAttribute('data-host'), 10));
+    },
+    'cmd-delete': async function (el) {
+      var id = parseInt(el.getAttribute('data-id'), 10);
+      var hostId = parseInt(el.getAttribute('data-host'), 10);
+      var c = commandById(id);
+      var ok = true;
+      if (S.state.settings.confirmBeforeDelete !== false) ok = await confirmModal('删除命令', '确定删除命令“' + (c ? c.title : ('#' + id)) + '”吗？引用它的上传配置会取消关联。', '删除', true);
+      if (!ok) return;
+      try { await mutate('delete-command', { id: id }); openCommandPicker(hostId); } catch (e) { showError(e); }
+    },
+    'cmd-run': async function (el) {
+      var hostId = parseInt(el.getAttribute('data-host'), 10);
+      var commandId = parseInt(el.getAttribute('data-id'), 10);
+      try {
+        var res = await withAuth(function () { return rpc('run-command', { hostId: hostId, commandId: commandId }, 60000); });
+        if (topModal()) topModal().close();
+        toast('命令任务 #' + res.jobId + ' 已开始', 'success');
+      } catch (e) { if (!e.cancelled) showError(e); }
+    },
+    'cmd-copy-line': async function (el) {
+      var c = commandById(parseInt(el.getAttribute('data-id'), 10));
+      if (!c) return;
+      try { await rpc('copy-text', { text: 'cd ' + c.dir + '; ' + c.content }); toast('已复制命令行', 'success'); } catch (e) { showError(e); }
+    },
+    'cmd-save': function () { saveCommandEditor(); },
+
+    // deploy groups
+    'group-new': function () { openGroupEditor(null); },
+    'open-run-configs': function () { rpc('open-run-configs', {}, 8000).catch(function (e) { showError(e); }); },
+    'group-runconfig': function (el) {
+      var id = parseInt(el.getAttribute('data-id'), 10);
+      rpc('group-to-runconfig', { groupId: id }, 8000).then(function () {
+        toast('已创建运行配置，可在 Before launch 中添加 Maven 等前置任务', 'success');
+      }).catch(showError);
+    },
+    'group-edit': function (el) {
+      var g = groupById(parseInt(el.getAttribute('data-id'), 10));
+      if (g) openGroupEditor(g);
+    },
+    'group-run': function (el) { runDeploy(parseInt(el.getAttribute('data-id'), 10)); },
+    'group-default': async function (el) {
+      try { await mutate('set-default-group', { id: parseInt(el.getAttribute('data-id'), 10) }); toast('已设为默认分组', 'success'); } catch (e) { showError(e); }
+    },
+    'group-delete': async function (el) {
+      var id = parseInt(el.getAttribute('data-id'), 10);
+      var g = groupById(id);
+      var ok = true;
+      if (S.state.settings.confirmBeforeDelete !== false) ok = await confirmModal('删除部署分组', '确定删除部署分组“' + (g ? g.name : ('#' + id)) + '”吗？', '删除', true);
+      if (!ok) return;
+      try { await mutate('delete-group', { id: id }); toast('分组已删除', 'success'); } catch (e) { showError(e); }
+    },
+    'ge-add': function () {
+      syncGroupDraft();
+      var hosts = S.state.config.sshServers || [];
+      if (!hosts.length) { toast('请先添加主机。', 'warn'); return; }
+      var h = hosts[0];
+      var profs = profilesOfHost(h.id);
+      groupDraft.entries.push({ active: true, sshId: h.id, profileId: profs.length ? profs[0].id : 0 });
+      refreshGroupEditor();
+    },
+    'ge-remove': function (el) {
+      syncGroupDraft();
+      groupDraft.entries.splice(parseInt(el.getAttribute('data-index'), 10), 1);
+      refreshGroupEditor();
+    },
+    'group-save': function () { saveGroupEditor(); },
+
+    // console
+    'console-toggle': function () { S.consoleCollapsed = !S.consoleCollapsed; renderConsole(); },
+    'job-select': function (el) { selectJob(parseInt(el.getAttribute('data-id'), 10)); },
+    'target-select': function (el) {
+      S.selectedTarget = parseInt(el.getAttribute('data-id'), 10);
+      renderConsole();
+    },
+    'job-cancel': async function (el) {
+      var id = parseInt(el.getAttribute('data-id'), 10);
+      try { await rpc('cancel-job', { jobId: id }); } catch (e) { showError(e); }
+    },
+    'job-detail': function (el) { openJobDetail(parseInt(el.getAttribute('data-id'), 10)); },
+    'job-copy-log': async function (el) {
+      var jobId = parseInt(el.getAttribute('data-job'), 10);
+      var targetId = parseInt(el.getAttribute('data-target'), 10);
+      var lines = S.logs.get(jobId + ':' + targetId) || [];
+      var text = lines.map(function (l) { return l.text; }).join('\n');
+      try { await rpc('copy-text', { text: text }); toast('已复制 ' + lines.length + ' 行日志', 'success'); } catch (e) { showError(e); }
+    },
+    'clear-jobs': async function () {
+      try {
+        var res = await rpc('clear-jobs', {});
+        var keep = new Set(res.jobs.map(function (j) { return j.id; }));
+        S.jobOrder = S.jobOrder.filter(function (id) { return keep.has(id); });
+        res.jobs.forEach(function (j) { S.jobs.set(j.id, Object.assign({}, S.jobs.get(j.id) || {}, j)); });
+        Array.from(S.jobs.keys()).forEach(function (id) { if (!keep.has(id)) S.jobs.delete(id); });
+        if (S.selectedJob !== null && S.selectedJob !== 0 && !keep.has(S.selectedJob)) S.selectedJob = null;
+        renderConsole();
+      } catch (e) { showError(e); }
+    },
+
+    // sftp
+    'sftp-connect': function () { sftpConnect(sftpActiveHostId()); },
+    'sftp-remote-go': function () {
+      var v = $('#sftp-remote-path') ? $('#sftp-remote-path').value.trim() : '';
+      sftpRemoteLoad(v);
+    },
+    'sftp-remote-up': function () {
+      var p = S.sftp.remote.parent;
+      if (p === null || p === undefined) return;
+      sftpRemoteLoad(p);
+    },
+    'sftp-remote-refresh': function () { sftpRemoteLoad(S.sftp.remote.path); },
+    'sftp-local-go': function () {
+      var v = $('#sftp-local-path') ? $('#sftp-local-path').value.trim() : '';
+      sftpLocalLoad(v);
+    },
+    'sftp-local-go-path': function (el) { sftpLocalLoad(el.getAttribute('data-path')); },
+    'sftp-local-up': function () {
+      var p = S.sftp.local.parent;
+      if (p === null || p === undefined) return;
+      sftpLocalLoad(p);
+    },
+    'sftp-local-refresh': function () { sftpLocalLoad(S.sftp.local.isRoots ? '' : S.sftp.local.path); },
+    'sftp-local-browse': async function () {
+      try {
+        var init = S.sftp.local.isRoots ? undefined : (S.sftp.local.path || undefined);
+        var res = await rpc('pick-directory', { title: '选择本地目录', initial: init });
+        if (res && res.path) sftpLocalLoad(res.path);
+      } catch (e) { showError(e); }
+    },
+    'sftp-local-project': function () {
+      if (!S.state.projectRoot) { toast('当前没有打开的项目。', 'warn'); return; }
+      sftpLocalLoad(S.state.projectRoot);
+    },
+    'sftp-local-drives': function () { sftpLocalLoad(''); },
+    'sftp-row': function (el, e) {
+      var pane = el.getAttribute('data-pane');
+      var path = el.getAttribute('data-path');
+      var st = pane === 'remote' ? S.sftp.remote : S.sftp.local;
+      if (e.ctrlKey || e.metaKey) {
+        if (st.selected.has(path)) st.selected.delete(path); else st.selected.add(path);
+      } else {
+        st.selected = new Set([path]);
+      }
+      renderSftp();
+    },
+    'sftp-upload': function () { sftpDoUpload(); },
+    'sftp-download': function () { sftpDoDownload(); },
+    'sftp-mkdir': async function () {
+      var hostId = S.sftp.hostId;
+      if (!hostId) return;
+      var name = await promptModal('新建文件夹', '在当前远程目录 ' + (S.sftp.remote.path || '~') + ' 下创建：', '', {
+        okLabel: '创建', validate: function (v) { if (!v.trim()) return '请输入文件夹名称。'; if (/[\\/]/.test(v)) return '名称中不能包含斜杠。'; return ''; }
+      });
+      if (name === null) return;
+      try {
+        await withAuth(function () { return rpc('sftp-mkdir', { hostId: hostId, path: joinRemote(S.sftp.remote.path, name.trim()) }); });
+        toast('文件夹已创建', 'success');
+        sftpRemoteLoad(S.sftp.remote.path);
+      } catch (e) { if (!e.cancelled) showError(e); }
+    },
+    'sftp-rename': async function () {
+      var hostId = S.sftp.hostId;
+      var picked = sftpSelectedEntries('remote');
+      if (picked.length !== 1) { toast('请先在远端窗格选择要重命名的单个条目。', 'warn'); return; }
+      var e = picked[0];
+      var name = await promptModal('重命名', '新名称：', e.name, {
+        okLabel: '重命名', validate: function (v) { if (!v.trim()) return '请输入新名称。'; if (/[\\/]/.test(v)) return '名称中不能包含斜杠。'; return ''; }
+      });
+      if (name === null || name.trim() === e.name) return;
+      try {
+        await withAuth(function () { return rpc('sftp-rename', { hostId: hostId, from: e.path, to: joinRemote(S.sftp.remote.path, name.trim()) }); });
+        toast('已重命名', 'success');
+        sftpRemoteLoad(S.sftp.remote.path);
+      } catch (err) { if (!err.cancelled) showError(err); }
+    },
+    'sftp-delete': async function () {
+      var hostId = S.sftp.hostId;
+      var picked = sftpSelectedEntries('remote');
+      if (!picked.length) { toast('请先在远端窗格选择要删除的条目。', 'warn'); return; }
+      var ok = true;
+      if (S.state.settings.confirmBeforeDelete !== false) {
+        ok = await confirmModal('删除远程文件', '确定删除以下 ' + picked.length + ' 项吗？目录会被递归删除（rm -rf），操作不可恢复。\n\n' + picked.map(function (e) { return e.path; }).join('\n'), '删除', true);
+      }
+      if (!ok) return;
+      try {
+        await withAuth(function () { return rpc('sftp-delete', { hostId: hostId, paths: picked.map(function (e) { return e.path; }) }); });
+        toast('已删除 ' + picked.length + ' 项', 'success');
+        sftpRemoteLoad(S.sftp.remote.path);
+      } catch (err) { if (!err.cancelled) showError(err); }
+    },
+    'sftp-chmod': async function () {
+      var hostId = S.sftp.hostId;
+      var picked = sftpSelectedEntries('remote');
+      if (picked.length !== 1) { toast('请先在远端窗格选择要修改权限的单个条目。', 'warn'); return; }
+      var e = picked[0];
+      var mode = await promptModal('修改权限', e.path + ' 的八进制权限（例如 755 或 644）：', e.permissions || '644', {
+        okLabel: '修改', validate: function (v) { return /^[0-7]{3,4}$/.test(v.trim()) ? '' : '请输入 3–4 位八进制权限，例如 755。'; }
+      });
+      if (mode === null) return;
+      try {
+        await withAuth(function () { return rpc('sftp-chmod', { hostId: hostId, path: e.path, mode: mode.trim() }); });
+        toast('权限已修改', 'success');
+        sftpRemoteLoad(S.sftp.remote.path);
+      } catch (err) { if (!err.cancelled) showError(err); }
+    },
+    'sftp-terminal': async function () {
+      var hostId = S.sftp.hostId;
+      if (!hostId) return;
+      try {
+        await withAuth(function () { return rpc('terminal', { hostId: hostId, dir: S.sftp.remote.path || undefined }); });
+        toast('终端已打开', 'success');
+      } catch (e) { if (!e.cancelled) showError(e); }
+    },
+
+    // hot reload
+    'hot-load-env': function () { hotLoadEnv(); },
+    'hot-download': function () {
+      hotBusy('正在下载 Arthas 工具包（约 17 MB）…', async function () {
+        var res = await rpc('hot-download', {}, 600000);
+        if (res.tool) S.state.hot = res.tool;
+        hotLog('info', 'Arthas 工具包已下载：' + fmtSize(res.size) + '，共 ' + res.parts + ' 个分片，保存在插件私有目录。');
+        toast('Arthas 工具包下载完成（' + fmtSize(res.size) + '）', 'success');
+        S.hot.env = null;
+      });
+    },
+    'hot-pick-archive': async function () {
+      try {
+        var res = await rpc('pick-file', { title: '选择 Arthas 工具包（arthas-packaging-*.zip 或 .tar.gz）', filters: [{ name: 'Arthas 工具包', extensions: ['zip', 'tar.gz', 'tgz'] }, { name: '所有文件', extensions: ['*'] }] });
+        if (!res || !res.path) return;
+        var r2 = await rpc('hot-set-archive', { path: res.path });
+        if (r2.tool) S.state.hot = r2.tool;
+        hotLog('info', '已选择本地工具包：' + r2.archive);
+        toast('已选择本地工具包', 'success');
+        S.hot.env = null;
+        renderHot();
+      } catch (e) { showError(e); }
+    },
+    'hot-clear-archive': async function () {
+      try { var rc = await rpc('hot-clear-archive', {}); if (rc.tool) S.state.hot = rc.tool; S.hot.env = null; hotLog('info', '已清除本地工具包缓存。'); renderHot(); } catch (e) { showError(e); }
+    },
+    'hot-upload': function () {
+      var hostId = S.hot.hostId;
+      if (!hostId) return;
+      hotBusy('正在上传并初始化 Arthas 工具包…', async function () {
+        var res = await withAuth(function () { return rpc('hot-upload', { hostId: hostId }, 300000); });
+        hotLog('info', 'Tool kit initialization successful: ' + (res.message || ''));
+        toast('Arthas 工具包初始化成功', 'success');
+        try { S.hot.env = await rpc('hot-env', { hostId: hostId }, 120000); } catch (e) { /* keep old env */ }
+      });
+    },
+    'hot-attach': function (el) {
+      var pid = el.getAttribute('data-pid');
+      hotAttachPrompt(pid);
+    },
+    'hot-select-pid': function (el) {
+      S.hot.selectedPid = el.getAttribute('data-pid');
+      var port = parseInt(el.getAttribute('data-port'), 10);
+      S.hot.selectedPort = isNaN(port) ? null : port;
+      renderHot();
+    },
+    'hot-search': function () { hotSearchClasses(); },
+    'hot-select-class': function (el) {
+      var abs = el.getAttribute('data-abs');
+      S.hot.selectedClass = S.hot.classes.find(function (c) { return c.abs === abs; }) || null;
+      renderHot();
+    },
+    'hot-retransform': function () { hotRetransform(); },
+    'hot-clear-log': function () { S.hot.log = []; renderHot(); },
+
+    // export / import / clean
+    'export-open': function () { openExportModal(); },
+    'export-run': function () { runExport(); },
+    'import-open': function () { openImportModal(); },
+    'import-pick': function () { importPick(); },
+    'import-preview': function () { importPreview(); },
+    'import-commit': function () { importCommit(); },
+    'clean-run': async function () {
+      var phrase = $('#clean-phrase').value;
+      if (phrase !== 'Clean All Configuration') { toast('确认文本不匹配，请输入 Clean All Configuration。', 'warn'); return; }
+      try {
+        await mutate('clean', { phrase: phrase });
+        if (topModal()) topModal().close();
+        S.sftp.hostId = null; S.sftp.remote.loaded = false; S.sftp.remote.path = '';
+        S.hot.hostId = null; S.hot.env = null; S.hot.classes = [];
+        toast('已清除全部配置', 'success');
+      } catch (e) { showError(e); }
+    }
+  };
+
+  // Change handlers for <select data-change="...">
+  var CHANGES = {
+    'host-tag-filter': function (el) { S.hostFilter.tag = el.value; renderHosts(); },
+    'sftp-host': function (el) {
+      var id = parseInt(el.value, 10);
+      S.sftp.hostId = id;
+      S.sftp.remote = { path: '', parent: undefined, entries: [], selected: new Set(), loading: false, error: '', loaded: false };
+      persistUi({ selectedHost: id });
+      sftpConnect(id);
+    },
+    'hot-host': function (el) {
+      var id = parseInt(el.value, 10);
+      S.hot.hostId = id;
+      S.hot.env = null;
+      S.hot.selectedPid = null;
+      S.hot.selectedPort = null;
+      S.hot.classes = [];
+      S.hot.selectedClass = null;
+      persistUi({ selectedHost: id });
+      renderHot();
+    },
+    'ge-host': function (el) {
+      syncGroupDraft();
+      var i = parseInt(el.getAttribute('data-index'), 10);
+      var hostId = parseInt(el.value, 10);
+      var entry = groupDraft.entries[i];
+      if (!entry) return;
+      entry.sshId = hostId;
+      var profs = profilesOfHost(hostId);
+      entry.profileId = profs.length ? profs[0].id : 0;
+      refreshGroupEditor();
+    }
+  };
+
+  // Input handlers (debounced)
+  var inputTimer = null;
+  var INPUTS = {
+    'host-search': function (el) { S.hostFilter.search = el.value; renderHosts(); restoreFocus('host-search'); },
+    'hot-query': function (el) { S.hot.classesFor = el.value; }
+  };
+  var FOCUS_INPUT = null;
+
+  function restoreFocus(key) {
+    FOCUS_INPUT = key;
+    setTimeout(function () {
+      if (!FOCUS_INPUT) return;
+      var sel = '[data-input="' + FOCUS_INPUT + '"]';
+      var el = $(sel);
+      FOCUS_INPUT = null;
+      if (el) {
+        el.focus();
+        try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) { /* ignore */ }
+      }
+    }, 0);
+  }
+
+  document.addEventListener('click', function (e) {
+    var el = e.target.closest ? e.target.closest('[data-act]') : null;
+    if (!el) return;
+    var act = el.getAttribute('data-act');
+    var fn = ACTIONS[act];
+    if (!fn) return;
+    if (el.disabled) return;
+    e.preventDefault();
+    try { fn(el, e); } catch (err) { showError({ message: String(err && err.message ? err.message : err) }); }
+  });
+
+  document.addEventListener('dblclick', function (e) {
+    var el = e.target.closest ? e.target.closest('[data-act]') : null;
+    if (!el) return;
+    var act = el.getAttribute('data-act');
+    if (act === 'sftp-row') {
+      var pane = el.getAttribute('data-pane');
+      var path = el.getAttribute('data-path');
+      var isDir = el.getAttribute('data-dir') === '1';
+      if (pane === 'remote') {
+        if (isDir) sftpRemoteLoad(path);
+        else { S.sftp.remote.selected = new Set([path]); renderSftp(); sftpDoDownload(); }
+      } else if (isDir) {
+        sftpLocalLoad(path);
+      }
+      return;
+    }
+    if (el.getAttribute('data-dbl') === 'host' || act === 'select-host') {
+      var hostEl = el.closest('.host-row');
+      if (!hostEl) return;
+      var id = parseInt(hostEl.getAttribute('data-id'), 10);
+      var action = (S.state.settings && S.state.settings.doubleClickAction) || 'sftp';
+      if (action === 'sftp') {
+        S.sftp.hostId = id; S.sftp.remote.loaded = false;
+        persistUi({ selectedHost: id, tab: 'sftp' });
+        setTab('sftp', true);
+      } else if (action === 'terminal') {
+        withAuth(function () { return rpc('terminal', { hostId: id }); }).then(function () { toast('终端已打开', 'success'); }).catch(function (err) { if (!err.cancelled) showError(err); });
+      } else if (action === 'properties') {
+        var h = hostById(id);
+        if (h) { currentEditingHost = h; openHostEditor(h); }
+      }
+    }
+  });
+
+  document.addEventListener('change', function (e) {
+    var el = e.target;
+    if (!el || !el.getAttribute) return;
+    var key = el.getAttribute('data-change');
+    if (key && CHANGES[key]) { CHANGES[key](el, e); return; }
+    // sync profile draft fields on change so a following click does not lose them
+    if (el.getAttribute && (el.getAttribute('data-model') || '').indexOf('pe-') === 0) {
+      // read lazily in syncProfileDraftFromDom; nothing to do here
+    }
+  });
+
+  document.addEventListener('input', function (e) {
+    var el = e.target;
+    if (!el || !el.getAttribute) return;
+    var key = el.getAttribute('data-input');
+    if (!key || !INPUTS[key]) return;
+    if (key === 'host-search') {
+      S.hostFilter.search = el.value;
+      clearTimeout(inputTimer);
+      inputTimer = setTimeout(function () { renderHosts(); var n = $('[data-input="host-search"]'); if (n) { n.focus(); try { n.setSelectionRange(n.value.length, n.value.length); } catch (er) { /* ignore */ } } }, 180);
+    } else {
+      INPUTS[key](el, e);
+    }
+  });
+
+  // Enter key in path inputs
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter') return;
+    var id = e.target && e.target.id;
+    if (id === 'sftp-remote-path') { e.preventDefault(); sftpRemoteLoad(e.target.value.trim()); }
+    else if (id === 'sftp-local-path') { e.preventDefault(); sftpLocalLoad(e.target.value.trim()); }
+    else if (id === 'hot-class-query') { e.preventDefault(); hotSearchClasses(); }
+    else if (id === 'clean-phrase') { e.preventDefault(); ACTIONS['clean-run'](); }
+    else if (id === 'ex-password') { e.preventDefault(); runExport(); }
+    else if (id === 'im-password') { e.preventDefault(); importPreview(); }
+  });
+
+  // ---------------------------------------------------------------------
+  // Boot
+  // ---------------------------------------------------------------------
+
+  async function boot() {
+    // Initial render placeholders
+    if (!HAS_API) {
+      $('#tab-hosts').innerHTML = '<div class="hint-box err">未检测到 window.openidea 桥接接口：请在 OpenIDEA 的 Easy Deploy 面板中打开此页面。</div>';
+      return;
+    }
+    try {
+      var st = await rpc('ready');
+      S.tab = (st.ui && st.ui.tab) || 'hosts';
+      applyState(st);
+      setTab(S.tab, true);
+      if (S.tab === 'sftp' && S.sftp.hostId) sftpConnect(S.sftp.hostId);
+      handlePending(st.ui && st.ui.pending);
+    } catch (e) {
+      showError(e);
+      $('#tab-hosts').innerHTML = '<div class="hint-box err">初始化失败：' + esc(e && e.message ? e.message : String(e)) + '</div>';
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();

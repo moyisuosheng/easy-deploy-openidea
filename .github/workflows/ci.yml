@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Unit tests (mock host)
+        run: cargo test --lib
+
+      - name: Build wasm32-wasip2 component
+        run: |
+          rustup target add wasm32-wasip2
+          cargo build --release --target wasm32-wasip2
+          cp target/wasm32-wasip2/release/easy_deploy_openidea.wasm dist/plugin.wasm
+
+      - name: Frontend syntax check
+        run: |
+          node --check web/app.js
+          node --check web/runconfig.js
+
+      - name: Pack unsigned package
+        run: python3 scripts/pack.py --out dist/ci-check.oiplugin

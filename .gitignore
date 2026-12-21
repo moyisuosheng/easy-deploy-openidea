@@ -1,0 +1,13 @@
+# Rust build output
+/target/
+
+# Local signing keys and secrets
+*.key
+/.keys/
+/.secrets/
+
+# WorkBuddy workspace data (local notes / research, not part of the project)
+/.workbuddy/
+
+# Packed plugin archives are release assets, not source (build with scripts/pack.py or openidea-plugin pack)
+/dist/*.oiplugin

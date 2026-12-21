@@ -1,0 +1,7 @@
+* text=auto eol=lf
+# Keep the vendored OpenIDEA SDK exactly as shipped (no line-ending conversion).
+vendor/** -text
+*.wasm binary
+*.oiplugin binary
+*.png binary
+*.ico binary

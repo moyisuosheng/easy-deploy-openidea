@@ -1,0 +1,246 @@
+id = "moyisuosheng.easy-deploy"
+name = "Easy Deploy"
+version = "1.4.0"
+description = "One-click SSH deployment for OpenIDEA: host book with proxy chains, reusable commands, upload profiles (SFTP/SCP, regex entries, exclude suffixes, pre/post commands), parallel deploy groups, SFTP panel, encrypted import/export and Arthas hot reload — a functional counterpart of the easy-deploy IntelliJ plugin, driven by your system OpenSSH client."
+authors = ["moyisuosheng"]
+license = "MIT"
+homepage = "https://github.com/moyisuosheng/easy-deploy-openidea"
+categories = ["tools"]
+icon = "icons/easy-deploy.svg"
+change-notes = """
+1.4.0 — first public release. Text progress bars for file uploads: every SFTP/SCP transfer step now logs a bar
+(`[████████░░░░░░░░░░░░] 42% · 18.0 MB / 43.2 MB · 6.0 MB/s`): large files (>= 1 MiB) get their own
+step and their remote size is polled by short-lived sftp probes, so the bar and the task row's
+percentage advance live; small files are batched to keep connections low. Works for upload
+profiles, deploy groups, SFTP panel uploads and Run configurations (the bar lines are mirrored to
+the Run console).
+1.3.0 — Easy Deploy run configurations ([[contributes.runConfigTypes]]): a Deploy profile table
+(Active / Server / Profile / Local / Remote / Command), "Allow parallel upload", and the IDE's
+built-in Before launch tasks (Run Maven Goal, Run Shell Command, ...). Run starts the deploy job,
+streams its log into the Run console and finishes with the job's exit code. The useUploadPath
+switch moved from upload profiles to each command. Local read grants are consolidated into one
+fs.read:~ permission; process:powershell covers directories outside the home folder and optional
+process:sh runs the Run console waiter on non-Windows hosts.
+1.2.0 — uploads from folders outside the manifest's fs.read grants: a file path in an upload profile
+is handed straight to sftp/scp (the child process reads it itself), and with the optional
+process:powershell grant the SFTP panel can browse any local directory (including a Downloads folder
+relocated to another drive), list drive roots, and upload directories outside ~/Desktop,
+~/Downloads and ~/Documents; permission messages now explain what can be granted.
+1.1.0 — password / passphrase automatic login without sshpass: on Windows the plugin now uses
+OpenSSH's own SSH_ASKPASS hook (the secret is passed through the child process environment only),
+and sftp batch commands are fed through stdin so password authentication works. Adds optional
+"remember password" on Windows: secrets are encrypted with DPAPI (CurrentUser) before being stored
+and are never exported. 1.0.0 — first release: hosts, commands, upload profiles, parallel deploy
+groups, SFTP panel, encrypted import/export and Arthas hot reload.
+"""
+engines.openidea = "^1.21"
+wasm = "dist/plugin.wasm"
+activation = ["on-command:*", "on-view:easy-deploy.panel", "on-view:easy-deploy-run"]
+
+[capabilities]
+required = ["storage", "project.read"]
+optional = [
+    "process:ssh",
+    "process:scp",
+    "process:sftp",
+    "process:sshpass",
+    "process:powershell",
+    "process:sh",
+    "clipboard",
+    "net:arthas.aliyun.com",
+    "net:maven.aliyun.com",
+    "fs.read:~",
+]
+
+[capabilities.reasons]
+"storage" = "保存主机、命令、上传配置、部署分组、界面偏好以及热更新工具位置。"
+"project.read" = "读取当前项目的文件索引，用于按相对路径上传项目内的构建产物、查找已编译的 class 文件以及本地窗格的回退浏览。"
+"process:ssh" = "调用系统 OpenSSH 客户端（ssh）连接远程主机：执行部署命令、上传前/后置命令、连接测试、Arthas 热更新以及打开交互式终端。"
+"process:scp" = "当设置中的传输方式选择 SCP 时，调用系统 scp 客户端上传文件。"
+"process:sftp" = "当设置中的传输方式选择 SFTP（默认）时，调用系统 sftp 客户端按批处理脚本上传文件、浏览远程目录以及下载文件。"
+"process:sshpass" = "可选：当本机已安装 sshpass 时，用它把仅保存在当前会话内存中的密码通过环境变量传给 ssh/scp/sftp，实现密码主机的自动执行；未授权时 Windows 上改用 OpenSSH 内置 askpass，其他系统仍可使用密钥认证或交互式终端。"
+"process:powershell" = "可选（仅 Windows）：① 勾选“记住密码 / 私钥口令”时调用 Windows PowerShell 的 DPAPI（ProtectedData，CurrentUser）加密或解密凭据，密文保存在插件存储中，仅当前 Windows 用户可解密；② 浏览或上传 fs.read 范围之外的本地目录（例如被重定向到其他盘的“下载”文件夹）时，用 PowerShell 读取目录列表与文件信息；③ Easy Deploy 运行配置执行时，用 PowerShell 运行等待脚本，把部署日志实时输出到 IDE 的 Run 控制台并返回任务退出码。上传配置中直接填写的单个文件路径不需要该权限。"
+"process:sh" = "可选（仅非 Windows）：Easy Deploy 运行配置在 Run 控制台等待部署任务并回显日志时，调用系统 sh 运行等待脚本（Windows 上改用 process:powershell，不需要该权限）。"
+"clipboard" = "面板中的“复制”按钮把主机地址、命令内容等复制到系统剪贴板。"
+"net:arthas.aliyun.com" = "热更新页面下载 Arthas 工具包时访问 Arthas 官方镜像（https://arthas.aliyun.com）。"
+"net:maven.aliyun.com" = "Arthas 下载地址会重定向到阿里云 Maven 镜像（https://maven.aliyun.com）获取工具包压缩文件。"
+"fs.read:~" = "可选：SFTP 面板的本地文件窗格浏览用户目录（~，含桌面、文档、下载等）中的文件，用于选择上传内容。Windows 上其他盘符或重定向到其他盘的目录由 process:powershell 回退覆盖；上传配置中直接填写的文件路径由 sftp/scp 读取，不需要该权限。"
+
+[contributes.settings]
+title = "Easy Deploy"
+schema = "settings.schema.json"
+
+[[contributes.views]]
+id = "easy-deploy.panel"
+title = "Easy Deploy"
+icon = "icons/easy-deploy.svg"
+location = "right"
+web = "web/index.html"
+header = "none"
+
+[[contributes.runConfigTypes]]
+id = "easy-deploy-run"
+label = "Easy Deploy"
+description = "Deploy selected hosts and upload profiles, after optional before-launch tasks such as Maven goals."
+group = "Easy Deploy"
+icon = "icons/easy-deploy.svg"
+web = "web/runconfig.html"
+layout = "embedded"
+height = 330
+ownsWorkingDirectory = true
+ownsEnvironment = true
+prepareCommand = "run-config-run"
+
+# --- Commands -------------------------------------------------------------
+
+[[contributes.commands]]
+id = "open-panel"
+title = "Easy Deploy: Open Panel"
+category = "Easy Deploy"
+icon = "icons/easy-deploy.svg"
+
+[[contributes.commands]]
+id = "deploy-default"
+title = "Easy Deploy: Deploy Default Group"
+category = "Easy Deploy"
+icon = "icons/deploy.svg"
+
+[[contributes.commands]]
+id = "deploy-group"
+title = "Easy Deploy: Deploy Group (hostId independent, arg: groupId)"
+category = "Easy Deploy"
+
+[[contributes.commands]]
+id = "upload"
+title = "Easy Deploy: Upload (arg: hostId@profileId)"
+category = "Easy Deploy"
+
+[[contributes.commands]]
+id = "run-command"
+title = "Easy Deploy: Execute Command (arg: hostId@commandId)"
+category = "Easy Deploy"
+
+[[contributes.commands]]
+id = "terminal"
+title = "Easy Deploy: Open SSH Terminal (arg: hostId)"
+category = "Easy Deploy"
+
+[[contributes.commands]]
+id = "sftp"
+title = "Easy Deploy: Open SFTP (arg: hostId)"
+category = "Easy Deploy"
+
+[[contributes.commands]]
+id = "hot-reload"
+title = "Easy Deploy: Arthas Hot Reload (arg: hostId)"
+category = "Easy Deploy"
+
+[[contributes.commands]]
+id = "add-host"
+title = "Easy Deploy: Add Host"
+category = "Easy Deploy"
+
+[[contributes.commands]]
+id = "import-config"
+title = "Easy Deploy: Import Configuration"
+category = "Easy Deploy"
+
+[[contributes.commands]]
+id = "export-config"
+title = "Easy Deploy: Export Configuration"
+category = "Easy Deploy"
+
+[[contributes.commands]]
+id = "clean"
+title = "Easy Deploy: Clean All Configuration"
+category = "Easy Deploy"
+
+[[contributes.commands]]
+id = "settings"
+title = "Easy Deploy: Open Settings"
+category = "Easy Deploy"
+
+[[contributes.commands]]
+id = "run-configs"
+title = "Easy Deploy: Run Configurations"
+category = "Easy Deploy"
+icon = "icons/deploy.svg"
+
+[[contributes.commands]]
+id = "run-config-run"
+title = "Easy Deploy: Run Configuration Launcher"
+category = "Easy Deploy"
+
+# --- Menus ----------------------------------------------------------------
+
+[[contributes.menus]]
+menu = "mainToolbar"
+command = "deploy-default"
+
+[[contributes.menus]]
+menu = "mainToolbar"
+command = "open-panel"
+
+[[contributes.menus]]
+menu = "tools"
+command = "open-panel"
+
+[[contributes.menus]]
+menu = "tools"
+command = "deploy-default"
+
+[[contributes.menus]]
+menu = "tools"
+command = "hot-reload"
+
+[[contributes.menus]]
+menu = "tools"
+command = "sftp"
+
+[[contributes.menus]]
+menu = "tools"
+command = "run-configs"
+
+[[contributes.menus]]
+menu = "tools"
+command = "add-host"
+
+[[contributes.menus]]
+menu = "tools"
+command = "import-config"
+
+[[contributes.menus]]
+menu = "tools"
+command = "export-config"
+
+[[contributes.menus]]
+menu = "tools"
+command = "settings"
+
+[[contributes.menus]]
+menu = "projectView.context"
+command = "deploy-default"
+
+[[contributes.menus]]
+menu = "projectView.context"
+command = "open-panel"
+
+[[contributes.menus]]
+menu = "projectView.context"
+command = "hot-reload"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "deploy-default"
+
+[[contributes.menus]]
+menu = "editor.context"
+command = "open-panel"
+
+# --- Status bar -----------------------------------------------------------
+
+[[contributes.statusBar]]
+id = "easy-deploy.status"
+text = "Easy Deploy"
+tooltip = "Easy Deploy — open the panel"
+command = "open-panel"
