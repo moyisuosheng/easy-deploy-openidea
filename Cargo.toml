@@ -1,6 +1,6 @@
 [package]
 name = "easy-deploy-openidea"
-version = "1.5.3"
+version = "1.5.4"
 edition = "2024"
 authors = ["moyisuosheng"]
 description = "Easy Deploy: SSH deployment, SFTP panel, parallel deploy and Arthas hot reload for OpenIDEA"

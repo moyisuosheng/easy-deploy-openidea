@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "easy-deploy-openidea"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "aes",
  "base64",

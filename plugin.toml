@@ -1,6 +1,6 @@
 id = "moyisuosheng.easy-deploy"
 name = "Easy Deploy"
-version = "1.5.3"
+version = "1.5.4"
 description = "One-click SSH deployment for OpenIDEA: host book with proxy chains, reusable commands, upload profiles (SFTP/SCP, regex entries, exclude suffixes, pre/post commands), parallel deploy groups, SFTP panel, encrypted import/export and Arthas hot reload — a functional counterpart of the easy-deploy IntelliJ plugin, driven by your system OpenSSH client."
 authors = ["moyisuosheng"]
 license = "MIT"
@@ -8,6 +8,12 @@ homepage = "https://github.com/moyisuosheng/easy-deploy-openidea"
 categories = ["tools"]
 icon = "icons/easy-deploy.svg"
 change-notes = """
+1.5.4 — fix the upload progress bar not showing up in the panel. The progress log line's level is
+emitted as a bare CSS class on the line element (`ln progress`), which collided with the task
+list's `.progress` mini-bar rule (`width`/`height`/`overflow`), collapsing the whole line into a
+64×5 strip and hiding its text. The `.progress` component styles are now scoped under
+`.target-row .progress`, so progress lines render normally again. This is the actual root cause
+behind the symptom first reported against 1.5.3 (which only switched the bar to ASCII).
 1.5.3 — render the upload progress bar with pure-ASCII characters (`#` for filled, `-` for empty).
 The Unicode block elements previously used (`█` / `░`) are drawn full-width or as tofu boxes by
 CJK font fallbacks in the IDE webview on Chinese Windows, which broke the bar's alignment, so the

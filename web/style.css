@@ -305,11 +305,13 @@ label { user-select: none; }
 .target-row.active { background: var(--bg-selected); }
 .target-row .t-name { flex: 0 1 auto; max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .target-row .t-host { color: var(--fg-muted); flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.progress { width: 64px; height: 5px; border-radius: 3px; background: var(--border); overflow: hidden; flex: 0 0 auto; }
-.progress > i { display: block; height: 100%; background: var(--accent); transition: width .2s linear; }
-.progress.success > i { background: var(--success); }
-.progress.failed > i { background: var(--danger); }
-.progress.cancelled > i { background: var(--warning); }
+/* Scoped under .target-row so the task-list mini progress bar does not
+   clobber log lines whose level is "progress" (class "ln progress"). */
+.target-row .progress { width: 64px; height: 5px; border-radius: 3px; background: var(--border); overflow: hidden; flex: 0 0 auto; }
+.target-row .progress > i { display: block; height: 100%; background: var(--accent); transition: width .2s linear; }
+.target-row .progress.success > i { background: var(--success); }
+.target-row .progress.failed > i { background: var(--danger); }
+.target-row .progress.cancelled > i { background: var(--warning); }
 .target-row .t-status { flex: 0 0 auto; font-size: 11px; }
 .st-success { color: var(--success); }
 .st-failed { color: var(--danger); }

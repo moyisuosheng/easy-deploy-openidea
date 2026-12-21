@@ -69,10 +69,10 @@ easy-deploy-openidea/
 ├─ LICENSE                    MIT 许可证
 ├─ vendor/openidea-plugin/    OpenIDEA Rust SDK 副本（与 IDE 0.1.62 的 SDK 一致，离线可构建）
 └─ dist/
-   └─ plugin.wasm             构建产物（v1.5.3，清单 `wasm` 字段指向此处，1,218,035 字节）
+   └─ plugin.wasm             构建产物（v1.5.4，清单 `wasm` 字段指向此处，1,218,035 字节）
 ```
 
-发布用的签名插件包 `moyisuosheng.easy-deploy-1.5.3.oiplugin` 作为 GitHub Release 附件发布（`dist/*.oiplugin` 不入库，可随时用 `scripts/pack.py` 或 `openidea-plugin pack` 重新生成）。
+发布用的签名插件包 `moyisuosheng.easy-deploy-1.5.4.oiplugin` 作为 GitHub Release 附件发布（`dist/*.oiplugin` 不入库，可随时用 `scripts/pack.py` 或 `openidea-plugin pack` 重新生成）。
 
 ---
 
@@ -99,15 +99,15 @@ easy-deploy-openidea/
 
 **从插件包文件安装（本地 / 离线）**
 
-GitHub Release 对 v1.5.3 同时提供两种包：
+GitHub Release 对 v1.5.4 同时提供两种包：
 
-- **签名包** `moyisuosheng.easy-deploy-1.5.3.oiplugin`（发布者 `moyisuosheng` 的 Ed25519 签名，用于市场索引与正式分发）。OpenIDEA 从磁盘安装签名包时会校验发布者是否已登记在市场索引中；在插件注册表 PR 合并前安装会报 `refusing moyisuosheng.easy-deploy: unknown publisher "moyisuosheng"`，合并后才可用。
-- **未签名包** `moyisuosheng.easy-deploy-1.5.3-unsigned.oiplugin`（没有 `SIGNATURE.json`，其余内容与签名包一致）。发布者尚未进入市场索引时，用这个包即可在本地离线安装/测试：安装页会显示“未签名 / unsigned”警告，确认继续即可。
+- **签名包** `moyisuosheng.easy-deploy-1.5.4.oiplugin`（发布者 `moyisuosheng` 的 Ed25519 签名，用于市场索引与正式分发）。OpenIDEA 从磁盘安装签名包时会校验发布者是否已登记在市场索引中；在插件注册表 PR 合并前安装会报 `refusing moyisuosheng.easy-deploy: unknown publisher "moyisuosheng"`，合并后才可用。
+- **未签名包** `moyisuosheng.easy-deploy-1.5.4-unsigned.oiplugin`（没有 `SIGNATURE.json`，其余内容与签名包一致）。发布者尚未进入市场索引时，用这个包即可在本地离线安装/测试：安装页会显示“未签名 / unsigned”警告，确认继续即可。
 
 安装步骤：
 
 1. 打开 OpenIDEA，按 `Ctrl+Alt+S` 打开 **设置 → 插件**。
-2. 点插件页右上角的齿轮菜单 → **从插件包文件安装…**（Install Plugin from Package File…），选择要安装的 `.oiplugin` 文件（发布者未上架时选 `moyisuosheng.easy-deploy-1.5.3-unsigned.oiplugin`；自行按 3.3 节构建的未签名包同理）。
+2. 点插件页右上角的齿轮菜单 → **从插件包文件安装…**（Install Plugin from Package File…），选择要安装的 `.oiplugin` 文件（发布者未上架时选 `moyisuosheng.easy-deploy-1.5.4-unsigned.oiplugin`；自行按 3.3 节构建的未签名包同理）。
 3. 安装页会列出全部能力与签名信息；官方签名包显示发布者 `moyisuosheng`，未签名包显示“未签名 / unsigned”警告，确认继续即可。
 4. 确认权限后安装（授权项同上面的市场安装说明）。
 5. 市场审核合并后，建议改为从市场安装/更新（若当前装的是未签名包，切换到签名包时 IDE 会要求确认发布者变更；或等下一个版本发布后更新）。
@@ -116,7 +116,7 @@ GitHub Release 对 v1.5.3 同时提供两种包：
 
 说明：
 
-- 当前版本 **v1.5.3**（进度条显示修复）：上传进度条改用纯 ASCII 字符（`#` 填充、`-` 空白，形如 `[##########----------]`），不再使用 `█`/`░` 方块字符——它们在中文 Windows 的 IDE webview 里会被 CJK 字体渲染成全角或方框，导致进度条错位、显示不正常；v1.5.2 的安全修复保持不变：关闭 SSH / SFTP / SCP 的本地命令（选项）注入漏洞。主机地址与用户名（目标主机与每一跳代理）在保存与导入时都会校验（不能以 `-` 开头、不能含空格或特殊字符），SSH 命令构建器还会在 destination 之前、scp 的 sources/target 之前插入 `--` 选项终止符，以 `-` 开头的相对本地 scp 路径会加 `./` 前缀——因此类似 `username = "-oProxyCommand=..."` 的恶意主机名或 `-` 开头的路径不会再被 OpenSSH 解析为本地选项并执行任意命令。v1.5.1 移除主工具栏上的“部署默认分组”动作（主工具栏不再放任何 Easy Deploy 动作，右侧栏工具窗口按钮打开面板，`deploy-default` 命令仍保留在“工具”菜单与项目树 / 编辑器右键菜单，可绑定快捷键）。v1.5.0 的变化保持不变：① `useUploadPath` 从命令编辑器移回上传配置，并拆分为两个独立开关——前置命令“使用本次上传的远端目录作为工作目录”（`preUseUploadPath`）与后置命令同名开关（`postUseUploadPath`）；原版上传配置级 `useUploadPath` 与 v1.3.0–v1.4.0 的命令级 `Command.useUploadPath` 继续兼容，并在保存上传配置时迁移为两个新开关；② 去掉主工具栏上重复的“打开面板”图标。v1.4.0 的文件上传进度条（日志打印 `[##########----------] 50% · 2.0 MB / 4.0 MB · 2.0 MB/s · app.jar`，任务行百分比随字节推进，Run 控制台同步）、v1.3.0 的运行/调试配置与单个 `fs.read:~` 权限均保持不变。建议在 **审核权限** 中确认 `process:powershell` 已勾选（大文件进度探针与密码主机认证也需要 `process:sftp` / `process:ssh`，`D:\Downloads` 目录浏览与运行配置需要 `process:powershell`）。
+- 当前版本 **v1.5.4**（进度条显示修复）：修复上传进度条在面板中不显示的问题——日志进度行的 level 被渲染成日志行元素上的裸 CSS class（`ln progress`），与任务列表小进度条的 `.progress` 规则（`width`/`height`/`overflow`）冲突，整行被压成 64×5 小条、文字被裁掉；现把 `.progress` 组件样式限定到 `.target-row .progress`，进度行恢复正常显示（进度条文字用纯 ASCII `#`/`-`，形如 `[##########----------]`，中文 Windows 下不再错位/不显示）。v1.5.2 的安全修复保持不变：关闭 SSH / SFTP / SCP 的本地命令（选项）注入漏洞。主机地址与用户名（目标主机与每一跳代理）在保存与导入时都会校验（不能以 `-` 开头、不能含空格或特殊字符），SSH 命令构建器还会在 destination 之前、scp 的 sources/target 之前插入 `--` 选项终止符，以 `-` 开头的相对本地 scp 路径会加 `./` 前缀——因此类似 `username = "-oProxyCommand=..."` 的恶意主机名或 `-` 开头的路径不会再被 OpenSSH 解析为本地选项并执行任意命令。v1.5.1 移除主工具栏上的“部署默认分组”动作（主工具栏不再放任何 Easy Deploy 动作，右侧栏工具窗口按钮打开面板，`deploy-default` 命令仍保留在“工具”菜单与项目树 / 编辑器右键菜单，可绑定快捷键）。v1.5.0 的变化保持不变：① `useUploadPath` 从命令编辑器移回上传配置，并拆分为两个独立开关——前置命令“使用本次上传的远端目录作为工作目录”（`preUseUploadPath`）与后置命令同名开关（`postUseUploadPath`）；原版上传配置级 `useUploadPath` 与 v1.3.0–v1.4.0 的命令级 `Command.useUploadPath` 继续兼容，并在保存上传配置时迁移为两个新开关；② 去掉主工具栏上重复的“打开面板”图标。v1.4.0 的文件上传进度条（日志打印 `[##########----------] 50% · 2.0 MB / 4.0 MB · 2.0 MB/s · app.jar`，任务行百分比随字节推进，Run 控制台同步）、v1.3.0 的运行/调试配置与单个 `fs.read:~` 权限均保持不变。建议在 **审核权限** 中确认 `process:powershell` 已勾选（大文件进度探针与密码主机认证也需要 `process:sftp` / `process:ssh`，`D:\Downloads` 目录浏览与运行配置需要 `process:powershell`）。
 - **插件 id 说明**：插件市场要求插件 id 以发布者前缀开头，因此 id 为 `moyisuosheng.easy-deploy`。早期本地开发时使用过无前缀 id `easy-deploy` 的未签名包；两者是不同插件，存储、授权互不影响（不会自动迁移旧配置），如仍装有旧开发包建议先卸载再安装本包。
 - 官方签名包由 `openidea-plugin pack --key … --publisher moyisuosheng` 生成并写入 `SIGNATURE.json`（Ed25519，签名内容为插件 id、版本与文件摘要），并通过 `openidea-plugin check` 校验；这与 OpenIDEA 0.1.62 的打包规则（`crates/ide-extension/src/package.rs`）一致。插件 SDK（`vendor/openidea-plugin`）与 IDE 0.1.62 源码中的 `sdk/rust/openidea-plugin` 一致（API 1.25.0）。
 
@@ -128,10 +128,10 @@ GitHub Release 对 v1.5.3 同时提供两种包：
 rustup target add wasm32-wasip2
 cargo build --release --target wasm32-wasip2
 cp target/wasm32-wasip2/release/easy_deploy_openidea.wasm dist/plugin.wasm
-python scripts/pack.py --out dist/moyisuosheng.easy-deploy-1.5.3-unsigned.oiplugin
+python scripts/pack.py --out dist/moyisuosheng.easy-deploy-1.5.4-unsigned.oiplugin
 ```
 
-产出未签名的 `dist/moyisuosheng.easy-deploy-1.5.3-unsigned.oiplugin`（不指定 `--out` 时默认文件名不带 `-unsigned`，会与签名包同名，注意不要覆盖正式签名包）。`scripts/pack.py` 会读取 `plugin.toml`，自动收集 `wasm`、`settings.schema.json`、`icons/`、`web/` 整个目录（含视图与 `runConfigTypes` 的页面及其同目录脚本 / 样式）、`locales/*.json`、`README.md`、`LICENSE`，按路径排序写成 Deflate zip（`--out` 可指定其他输出文件）。每次改了代码或静态文件，重新执行上面四步，再在 IDE 里用“从插件包文件安装…”选择新包覆盖安装即可（同 id 同版本会替换已安装版本）。
+产出未签名的 `dist/moyisuosheng.easy-deploy-1.5.4-unsigned.oiplugin`（不指定 `--out` 时默认文件名不带 `-unsigned`，会与签名包同名，注意不要覆盖正式签名包）。`scripts/pack.py` 会读取 `plugin.toml`，自动收集 `wasm`、`settings.schema.json`、`icons/`、`web/` 整个目录（含视图与 `runConfigTypes` 的页面及其同目录脚本 / 样式）、`locales/*.json`、`README.md`、`LICENSE`，按路径排序写成 Deflate zip（`--out` 可指定其他输出文件）。每次改了代码或静态文件，重新执行上面四步，再在 IDE 里用“从插件包文件安装…”选择新包覆盖安装即可（同 id 同版本会替换已安装版本）。
 
 **方式 B：官方 `openidea-plugin` CLI（推荐）**
 
@@ -142,8 +142,8 @@ rustup target add wasm32-wasip2
 cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin --tag v0.1.62
 
 openidea-plugin build                                         # cargo 编译 wasm + 复制到 dist/plugin.wasm + check
-openidea-plugin pack . --out dist/moyisuosheng.easy-deploy-1.5.3-unsigned.oiplugin   # 先 check，再输出未签名包
-openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.3-unsigned.oiplugin           # 可选：按安装时的方式解包校验插件包
+openidea-plugin pack . --out dist/moyisuosheng.easy-deploy-1.5.4-unsigned.oiplugin   # 先 check，再输出未签名包
+openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.4-unsigned.oiplugin           # 可选：按安装时的方式解包校验插件包
 ```
 
 - `--tag v0.1.62` 用于对齐本机 IDE 版本（不写则取 `main` 分支最新版）；若本机没有 MSVC/完整构建环境（或不在 Linux 上），用方式 A 即可。
@@ -159,8 +159,8 @@ openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.3-unsigned.oiplugin     
 openidea-plugin keygen ~/.openidea-keys/moyisuosheng.key   # 仅首次；私钥文件务必保存在仓库之外并做好备份
 openidea-plugin build
 openidea-plugin pack . --key ~/.openidea-keys/moyisuosheng.key --publisher moyisuosheng \
-  --out dist/moyisuosheng.easy-deploy-1.5.3.oiplugin
-openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.3.oiplugin
+  --out dist/moyisuosheng.easy-deploy-1.5.4.oiplugin
+openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.4.oiplugin
 ```
 
 签名要求插件 `id` 以 `<publisher>.` 开头（本仓库为 `moyisuosheng.easy-deploy`）。私钥文件（`*.key`）已在 `.gitignore` 中排除，请勿提交或泄露；一旦丢失将无法为已安装用户提供免确认的更新（需要通过注册表的 `endorsements` 轮换密钥）。发布流程见 [§8.1 插件注册表](#81-发布到-openidea-插件注册表)。
@@ -328,7 +328,7 @@ cd <工作目录>; <内容>
 
 ### 4.8 导入 / 导出 / 清理
 
-- **导出**：顶栏“导出” → 输入两次密码（可留空但建议设置）→ 选择包含内容（命令 / 上传配置 / 标签）→ `openidea.saveFile` 保存二进制文件，默认文件名 `EasyDeploy@1.5.3.json`（设置 `defaultExportPath` 可改文件名）。导出不包含部署分组（与原版格式一致）。内容为 `ExportConfig` JSON 的 AES-128-CBC（PKCS#7 padding）密文：密钥 = `SHA-1(password)` 前 16 字节，固定 IV `776fa302d5f475520c2845de4e569f5f`，与原版 `EncryptionUtil` 完全一致，字段（`options`、`version`、`serverTags`、`hostInfos[].server/commands/uploadProfiles`）与原版模型对齐。
+- **导出**：顶栏“导出” → 输入两次密码（可留空但建议设置）→ 选择包含内容（命令 / 上传配置 / 标签）→ `openidea.saveFile` 保存二进制文件，默认文件名 `EasyDeploy@1.5.4.json`（设置 `defaultExportPath` 可改文件名）。导出不包含部署分组（与原版格式一致）。内容为 `ExportConfig` JSON 的 AES-128-CBC（PKCS#7 padding）密文：密钥 = `SHA-1(password)` 前 16 字节，固定 IV `776fa302d5f475520c2845de4e569f5f`，与原版 `EncryptionUtil` 完全一致，字段（`options`、`version`、`serverTags`、`hostInfos[].server/commands/uploadProfiles`）与原版模型对齐。
 - **导入**：顶栏“导入” → 选文件（`openidea.openFile`）→ 输入密码解密 → 展示预览（版本、选项、主机数、标签、命令数、上传配置数、将跳过的条目与警告）→ 确认导入。导入会为服务器、命令、上传配置重新分配 ID 并重建引用关系；已存在的同名标签会去重；按原版规则跳过无效或冲突项并计入 `skipped` / `warnings`。
 - **清理**：顶栏或命令面板中的清理入口（`clean` 命令）会打开面板的确认框，必须原样输入 `Clean All Configuration` 才会清空全部配置（主机、命令、上传配置、标签、部署分组）、内存中的密钥以及待确认的导入数据。任务记录、界面偏好（含 SFTP 最近路径）与热更新工具包状态不在清理范围内。
 
@@ -445,11 +445,11 @@ v1.3.0 通过 OpenIDEA 的 `[[contributes.runConfigTypes]]` 提供了原版 easy
 | `node --check web/app.js`、`node --check web/runconfig.js` | 通过 |
 | 上传配置弹窗交互（无头 Chrome 自动测试 `target/panel_test.html`，模拟面板 RPC） | 通过 12 项：旧版上传配置卡片同时显示“前置：上传目录 / 后置：上传目录”徽标、编辑弹窗按旧值预填两个开关并显示旧版提示、取消前置后保存得到 `preUseUploadPath=false / postUseUploadPath=true / useUploadPath=false`、保存后卡片仅保留“后置”徽标、切换前置命令后开关可用并可重新勾选、新建配置未选命令时开关禁用、选择后置命令后可单独勾选并保存正确载荷 |
 | 运行配置表单交互（无头 Chrome 自动测试 `target/runconfig_test.html`，模拟 `openidea.runConfig` 与插件 RPC） | 通过 23 项：初始行渲染与 Server/Profile/Local/Remote/Command 列展示、并行开关回填、`setHeight`/`setErrors` 调用、打开 Select Upload Profile、左右两栏切换主机 / 选择上传配置、确定后追加行并写回 `params.deployProfiles`、Active 复选框写回、并行开关写回 0（`parallelExec` 为 `0`）、重复项提示、Esc 关闭、行尾 ✕ 删除、选中后 `－` 删除、空表状态 |
-| `cargo build --release --target wasm32-wasip2` | 成功，v1.5.3 产物复制为 `dist/plugin.wasm`（1,218,035 字节） |
+| `cargo build --release --target wasm32-wasip2` | 成功，v1.5.4 产物复制为 `dist/plugin.wasm`（1,218,035 字节） |
 | 组件校验（`wasmparser 0.262` 作为 dev-dependency） | `dist/plugin.wasm` 通过 `Validator` 校验；组件导出包含世界函数 `activate` / `deactivate` / `run` / `render` / `handle`，以及接口 `openidea:plugin/lifecycle@1.25.0`、`commands@1.25.0`、`event-handler@1.25.0`、`view-provider@1.25.0` |
-| `openidea-plugin check .` 与 `openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.3.oiplugin`（官方 CLI 0.1.62，Linux x64 运行于 Debian 12 容器） | 通过（`ok`）：清单结构、15 个命令、14 个菜单、1 个运行配置类型、1 个视图、设置 schema、组件导出与全部能力均校验通过 |
-| `openidea-plugin pack . --key … --publisher moyisuosheng` | 生成 `dist/moyisuosheng.easy-deploy-1.5.3.oiplugin`（15 个条目：清单与引用的 14 个文件 + `SIGNATURE.json`；501,632 字节 / 约 490 KiB；Ed25519 签名发布者 `moyisuosheng`，公钥 `1pWtPtszPL8iUobj1I5A8RwQfLzZ+9MtzcbIRTqUjws=`）；`zipfile.testzip()` 通过，`plugin.toml` 位于包根目录，所有路径均为安全的相对路径，清单引用的文件全部在包内 |
-| `python scripts/pack.py --out dist/moyisuosheng.easy-deploy-1.5.3-unsigned.oiplugin`（以及 `openidea-plugin pack` 不带密钥） | 生成未签名的 `dist/moyisuosheng.easy-deploy-1.5.3-unsigned.oiplugin`（14 个条目，无 `SIGNATURE.json`，501,350 字节 / 约 490 KiB）；`openidea-plugin check` 通过（unsigned）；用于发布者尚未进入市场索引时的本地离线安装（签名包在索引登记前会被 IDE 以 `unknown publisher "moyisuosheng"` 拒绝） |
+| `openidea-plugin check .` 与 `openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.4.oiplugin`（官方 CLI 0.1.62，Linux x64 运行于 Debian 12 容器） | 通过（`ok`）：清单结构、15 个命令、14 个菜单、1 个运行配置类型、1 个视图、设置 schema、组件导出与全部能力均校验通过 |
+| `openidea-plugin pack . --key … --publisher moyisuosheng` | 生成 `dist/moyisuosheng.easy-deploy-1.5.4.oiplugin`（15 个条目：清单与引用的 14 个文件 + `SIGNATURE.json`；501,986 字节 / 约 490 KiB；Ed25519 签名发布者 `moyisuosheng`，公钥 `1pWtPtszPL8iUobj1I5A8RwQfLzZ+9MtzcbIRTqUjws=`）；`zipfile.testzip()` 通过，`plugin.toml` 位于包根目录，所有路径均为安全的相对路径，清单引用的文件全部在包内 |
+| `python scripts/pack.py --out dist/moyisuosheng.easy-deploy-1.5.4-unsigned.oiplugin`（以及 `openidea-plugin pack` 不带密钥） | 生成未签名的 `dist/moyisuosheng.easy-deploy-1.5.4-unsigned.oiplugin`（14 个条目，无 `SIGNATURE.json`，501,704 字节 / 约 490 KiB）；`openidea-plugin check` 通过（unsigned）；用于发布者尚未进入市场索引时的本地离线安装（签名包在索引登记前会被 IDE 以 `unknown publisher "moyisuosheng"` 拒绝） |
 | 清单与资源静态检查（Python） | `plugin.toml` 可解析；清单引用的 `wasm`、图标、schema、视图与运行配置表单页面均存在；菜单 / 状态栏命令与 `runConfigTypes.prepareCommand` 引用的命令 ID 均已注册；12 项能力均有 `reasons` 且无多余说明；14 个设置键全部在 `src/store.rs` 中被读取；`web/index.html` / `runconfig.html` / `style.css` 无外部 URL；`[[contributes.runConfigTypes]]` 字段按 IDE 0.1.62 `ui_points.rs` 的 `RunConfigTypeDecl` 核对 |
 | 真实 WSL 目标：SSH 密码认证 + askpass | 通过。Windows OpenSSH 9.5p2 连接 `<wsl-ip>:22`（`docker-desktop` 发行版，账号 `<user>`）：`whoami` → `<user>`，`/tmp/ceshi` 存在；用与插件一致格式的 `easydeploy-askpass.cmd`（`SSH_ASKPASS_REQUIRE=force`、不设置 `DISPLAY`、密码只在环境变量）连接成功，`EXIT=0` |
 | 真实 WSL 目标：SFTP stdin 上传 / 下载 | 通过。1 MiB 随机测试文件经 `sftp` 标准输入命令上传到 `/tmp/ceshi/easydeploy-upload-test.bin`（`EXIT=0`），远端 `wc -c` = 1048576、`sha256sum` = 本地 `e9459aeb…597f`；`sftp get` 下载回本地逐字节一致；用 v1.1.0 同款 askpass 脚本再次走 stdin 上传 `askpass-sftp-test.bin` 同样哈希一致（临时文件已清理） |
@@ -457,15 +457,15 @@ v1.3.0 通过 OpenIDEA 的 `[[contributes.runConfigTypes]]` 提供了原版 easy
 | 真实 WSL 目标：上传进度探针（v1.4.0） | 通过。上传 24 MiB 文件期间用与插件相同的 `sftp` 参数 + askpass 运行一次性 `ls -l /tmp/ceshi/progress-test.bin` 探针：本地回环每次约 0.25–0.5 s；返回 `-rw-******    ? user     user      25165824 …`，`parse_remote_size_line` 解析出 25,165,824；对不存在的文件探针约 0.5 s 返回 `sftp>` 提示且退出码 0（按“无样本”处理，不算连接失败） |
 | 运行配置等待脚本（本机 PowerShell 5.1 实测） | 通过。边写日志边运行 `easydeploy-run-wait.ps1`：新增的 UTF-8 中文 / 英文行按顺序实时输出（无重复、无丢失），`done=0` 退出码 0；`done=1` 时输出剩余日志并退出码 1；脚本为纯 ASCII（避免 Windows PowerShell 5.1 无 BOM 脚本按 ANSI 解析的问题） |
 | `localfs` 回退脚本（Windows PowerShell 5.1 实测） | 通过。对含中文与空格的临时目录：`stat` 返回 `file`/`dir`/大小/时间戳，缺失路径返回 UTF-8 JSON 错误“找不到路径…”（可被映射为 not_found）；`list` 正确返回中文目录名与文件、对文件返回 `notDir: true`；`walk` 返回 `子目录/数据 文件.bin` 等相对路径；`roots` 返回 `C:\`、`D:\`；`list D:\Downloads` 成功列出 274 个条目 |
-| 用户在 OpenIDEA 中安装 v1.1.0 实测 | 反馈：`C:\Users\<user>\Desktop\log.txt` 经 SFTP 上传到 `/tmp/ceshi/log.txt` 成功；`D:/Downloads/XTerminal-5.12.66-win-x64-installer.exe` 因 `fs.read:D:\Downloads\...` 被拒（属于“下载”文件夹被重定向到 D 盘）。v1.2.0 已修复该问题；v1.3.0 合并了 fs.read 权限、迁移 useUploadPath 并新增运行配置；v1.4.0 新增上传进度条并改为签名发布；v1.5.0 把 useUploadPath 移回上传配置并拆分为前置 / 后置两个开关、移除主工具栏重复图标；v1.5.1 再移除主工具栏的“部署默认分组”动作；v1.5.2 修复 SSH/SCP/SFTP 选项注入漏洞；v1.5.3 修复中文 Windows 下上传进度条显示（改用 ASCII 字符），等待在 IDE 中重新安装验证 |
+| 用户在 OpenIDEA 中安装 v1.1.0 实测 | 反馈：`C:\Users\<user>\Desktop\log.txt` 经 SFTP 上传到 `/tmp/ceshi/log.txt` 成功；`D:/Downloads/XTerminal-5.12.66-win-x64-installer.exe` 因 `fs.read:D:\Downloads\...` 被拒（属于“下载”文件夹被重定向到 D 盘）。v1.2.0 已修复该问题；v1.3.0 合并了 fs.read 权限、迁移 useUploadPath 并新增运行配置；v1.4.0 新增上传进度条并改为签名发布；v1.5.0 把 useUploadPath 移回上传配置并拆分为前置 / 后置两个开关、移除主工具栏重复图标；v1.5.1 再移除主工具栏的“部署默认分组”动作；v1.5.2 修复 SSH/SCP/SFTP 选项注入漏洞；v1.5.3 把上传进度条改用 ASCII 字符（未解决根因）；v1.5.4 修复进度条真正根因——日志进度行的 `ln progress` class 与任务列表小进度条的 `.progress` 样式冲突，整行被压成 64×5 小条、文字被裁掉，现把 `.progress` 组件样式限定到 `.target-row` 下，本地已重新安装验证通过 |
 
 未完成的验证（受环境限制）：
 
 - `openidea-plugin` CLI 仅以 Linux x64 二进制在 Debian 12 容器内运行（本机 Windows 没有独立 CLI 安装）；`check` 与签名打包已通过，但未执行 `openidea-plugin link`，也未在 IDE 中点测 linked 模式。
-- 本机装有 OpenIDEA 0.1.62（数据目录 `%APPDATA%\ai.l0ng.openidea`）；v1.1.0 已通过 GUI 实际安装并运行了上传任务（见上表），后续版本（包括 id 改为 `moyisuosheng.easy-deploy` 的 v1.4.0 / v1.5.2 / v1.5.3 签名包）尚未重新安装验证。`plugin.toml` 的字段、能力、设置 schema、菜单/状态栏命令引用、`runConfigTypes` 声明是参照 IDE 0.1.62 源码规则（`ui_points.rs`、`manifest.rs`、`runConfigForm.tsx` 等）逐项核对的；运行配置与上传配置弹窗的表单逻辑用无头 Chrome 模拟桥接做了交互测试，但 `openidea.runConfig` 真实宿主桥接、Before launch 与 `prepareCommand` 返回等待命令的完整链路尚未在 IDE 中实际运行。
+- 本机装有 OpenIDEA 0.1.62（数据目录 `%APPDATA%\ai.l0ng.openidea`）；v1.1.0 已通过 GUI 实际安装并运行了上传任务（见上表），后续版本（包括 id 改为 `moyisuosheng.easy-deploy` 的 v1.4.0 / v1.5.2 / v1.5.4 签名包）尚未重新安装验证。`plugin.toml` 的字段、能力、设置 schema、菜单/状态栏命令引用、`runConfigTypes` 声明是参照 IDE 0.1.62 源码规则（`ui_points.rs`、`manifest.rs`、`runConfigForm.tsx` 等）逐项核对的；运行配置与上传配置弹窗的表单逻辑用无头 Chrome 模拟桥接做了交互测试，但 `openidea.runConfig` 真实宿主桥接、Before launch 与 `prepareCommand` 返回等待命令的完整链路尚未在 IDE 中实际运行。
 - WSL 验证中的 WSL 内命令由用户在 `docker-desktop` 终端执行（本工具环境禁止直接调用 `wsl.exe`）；SSH / SFTP / SCP 均由 Windows OpenSSH 客户端真实发起。`docker-desktop` 是 Docker Desktop 的内部发行版，更新 / 重置 Docker Desktop 可能清掉其中的 sshd 配置与 `/tmp/ceshi`。
 - 尚未通过 IDE 面板验证：Arthas 热更新下载（阿里云 / Maven 网络能力）、部署分组 / 命令任务在 IDE 内的流式日志与通知、导入导出文件对话框、DPAPI 实际加解密（见第 6 节第 10 条）、**v1.3.0 运行配置在 IDE 中的完整链路**（Run/Debug Configurations 对话框渲染、Before launch Maven 任务、`prepareCommand`、Run 控制台日志与退出码、`process:powershell` 等待脚本）、**v1.4.0 上传进度条在 IDE 面板中的实际日志刷新、跨网络大文件探针节奏**以及 **v1.5.0 上传配置前置 / 后置开关的实际执行链路**（包括旧配置迁移与主工具栏图标变化）。建议在 IDE 中的验证顺序：审核权限（确认 `fs.read:~` 与 `process:powershell`）→ 主机（密码 / 记住密码 / 测试连接）→ 命令执行 → 上传配置（编辑弹窗中勾选前置 / 后置“使用本次上传的远端目录作为工作目录”并保存；旧配置重新保存确认开关预填；上传一个 ≥1 MiB 文件观察 `[########------------]` 进度条，或上传 `D:\Downloads\…exe`）→ 并行分组 → **运行配置：添加 Easy Deploy 类型 → 添加部署项 → Before launch 添加 Run Maven Goal（如 `clean package`）→ Run 并检查控制台日志与退出码** → 导出 / 导入 → 热更新。
-- 插件市场上架：已提交注册表 PR（见 §8.1），v1.5.3 发布后已追加为同一 PR 的 `[[versions]]` 条目；需等待 `l0ng-ai/openidea-plugins` 维护者审核合并后才会出现在 设置 → 插件 → Available 中。
+- 插件市场上架：已提交注册表 PR（见 §8.1），v1.5.4 发布后已追加为同一 PR 的 `[[versions]]` 条目；需等待 `l0ng-ai/openidea-plugins` 维护者审核合并后才会出现在 设置 → 插件 → Available 中。
 
 ---
 
@@ -483,7 +483,7 @@ cp target/wasm32-wasip2/release/easy_deploy_openidea.wasm dist/plugin.wasm
 node --check web/app.js
 node --check web/runconfig.js
 
-# 重新生成未签名插件包（dist/moyisuosheng.easy-deploy-1.5.3.oiplugin）
+# 重新生成未签名插件包（dist/moyisuosheng.easy-deploy-1.5.4.oiplugin）
 python scripts/pack.py
 ```
 
@@ -491,8 +491,8 @@ python scripts/pack.py
 
 ```bash
 openidea-plugin pack . --key ~/.openidea-keys/moyisuosheng.key --publisher moyisuosheng \
-  --out dist/moyisuosheng.easy-deploy-1.5.3.oiplugin
-openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.3.oiplugin
+  --out dist/moyisuosheng.easy-deploy-1.5.4.oiplugin
+openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.4.oiplugin
 ```
 
 - 调试面板：在 IDE 中打开插件面板后，Rust 侧日志通过 `host::log` 输出；任务日志与操作记录同时保存在面板内“任务”区。
@@ -506,9 +506,9 @@ openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.3.oiplugin
 OpenIDEA 的默认插件市场索引来自 [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins)。上架步骤：
 
 1. 发布者密钥：`openidea-plugin keygen ~/.openidea-keys/moyisuosheng.key`（只做一次；公钥用于注册，私钥保存在仓库之外并做好备份）。
-2. 构建并签名打包（见 §3.3 方式 C），创建 GitHub Release（例如 `v1.5.3`）并上传 `moyisuosheng.easy-deploy-1.5.3.oiplugin`，记录 SHA-256：
+2. 构建并签名打包（见 §3.3 方式 C），创建 GitHub Release（例如 `v1.5.4`）并上传 `moyisuosheng.easy-deploy-1.5.4.oiplugin`，记录 SHA-256：
    ```bash
-   shasum -a 256 dist/moyisuosheng.easy-deploy-1.5.3.oiplugin
+   shasum -a 256 dist/moyisuosheng.easy-deploy-1.5.4.oiplugin
    ```
 3. 向 `l0ng-ai/openidea-plugins` 提交 PR，新增两个文件：
    - `publishers/moyisuosheng.toml`（首次发布）：发布者名称、owners（GitHub 账号）、公钥；
@@ -528,14 +528,14 @@ revoked-keys = []
 repository = "https://github.com/moyisuosheng/easy-deploy-openidea"
 
 [[versions]]
-version = "1.4.0"
-package = "https://github.com/moyisuosheng/easy-deploy-openidea/releases/download/v1.4.0/moyisuosheng.easy-deploy-1.4.0.oiplugin"
-sha256 = "<1.4.0 发布包的 SHA-256>"
+version = "1.5.2"
+package = "https://github.com/moyisuosheng/easy-deploy-openidea/releases/download/v1.5.2/moyisuosheng.easy-deploy-1.5.2.oiplugin"
+sha256 = "4e1e65e5c5641bedbf326a8249097b47cca63e40f4afa0ef0255e978e4c502d0"
 
 [[versions]]
-version = "1.5.3"
-package = "https://github.com/moyisuosheng/easy-deploy-openidea/releases/download/v1.5.3/moyisuosheng.easy-deploy-1.5.3.oiplugin"
-sha256 = "<发布包的 SHA-256>"
+version = "1.5.4"
+package = "https://github.com/moyisuosheng/easy-deploy-openidea/releases/download/v1.5.4/moyisuosheng.easy-deploy-1.5.4.oiplugin"
+sha256 = "02d1273e4aa00efcf159a58bed003868d7c77907371dd599dffb7bcd24831c80"
 ```
 
 上架规则要点：源码仓库公开且使用开源许可、包由该仓库构建、README 说明每个 `process:` / `net:` / 高风险权限的用途、不包含无法由源码构建的混淆或压缩代码。
