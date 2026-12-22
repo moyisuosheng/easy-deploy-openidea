@@ -5,6 +5,8 @@
 //! come from the project API or the file pickers therefore have to be handled
 //! as plain strings that understand both `/` and `\`.
 
+use std::sync::atomic::{AtomicI32, Ordering};
+
 /// Whether a path looks like a Windows path (backslash separator or drive).
 pub fn is_windows_style(path: &str) -> bool {
     if path.contains('\\') {
@@ -232,10 +234,35 @@ pub fn now_millis() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// Formats seconds since the epoch as `YYYY-MM-DD HH:MM:SS UTC`.
-pub fn format_utc(secs: u64) -> String {
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
+/// Local timezone offset east of UTC in minutes, reported by the panel / Run
+/// configuration webview; `None` until one of them has reported it. WASI has
+/// no timezone database, so this is the only way the engine can render local
+/// wall-clock times in logs.
+static TZ_OFFSET_MINUTES: AtomicI32 = AtomicI32::new(i32::MIN);
+
+/// Records the local timezone offset (minutes east of UTC, clamped to the
+/// real-world range UTC-12:00 .. UTC+14:00).
+pub fn set_tz_offset(minutes: i32) {
+    TZ_OFFSET_MINUTES.store(minutes.clamp(-14 * 60, 14 * 60), Ordering::Relaxed);
+}
+
+/// Forgets the reported timezone offset (used by tests).
+pub fn clear_tz_offset() {
+    TZ_OFFSET_MINUTES.store(i32::MIN, Ordering::Relaxed);
+}
+
+/// The reported local timezone offset in minutes east of UTC, if any.
+pub fn tz_offset() -> Option<i32> {
+    let v = TZ_OFFSET_MINUTES.load(Ordering::Relaxed);
+    if v == i32::MIN { None } else { Some(v) }
+}
+
+/// Formats seconds since the epoch as `YYYY-MM-DD HH:MM:SS` in a timezone
+/// `offset_minutes` east of UTC.
+pub fn format_in_offset(secs: u64, offset_minutes: i32) -> String {
+    let local = secs as i64 + offset_minutes as i64 * 60;
+    let days = local.div_euclid(86_400);
+    let rem = local.rem_euclid(86_400);
     let (h, m, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
     // Howard Hinnant's civil_from_days algorithm
     let z = days + 719_468;
@@ -248,7 +275,22 @@ pub fn format_utc(secs: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let mth = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if mth <= 2 { y + 1 } else { y };
-    format!("{y:04}-{mth:02}-{d:02} {h:02}:{m:02}:{s:02} UTC")
+    format!("{y:04}-{mth:02}-{d:02} {h:02}:{m:02}:{s:02}")
+}
+
+/// Formats seconds since the epoch as `YYYY-MM-DD HH:MM:SS UTC`.
+pub fn format_utc(secs: u64) -> String {
+    format!("{} UTC", format_in_offset(secs, 0))
+}
+
+/// Formats seconds since the epoch in the reported local timezone as
+/// `YYYY-MM-DD HH:MM:SS`. Falls back to `YYYY-MM-DD HH:MM:SS UTC` when no
+/// webview has reported the machine's timezone yet.
+pub fn format_local(secs: u64) -> String {
+    match tz_offset() {
+        Some(off) => format_in_offset(secs, off),
+        None => format_utc(secs),
+    }
 }
 
 #[cfg(test)]
@@ -327,5 +369,27 @@ mod tests {
         assert_eq!(format_utc(0), "1970-01-01 00:00:00 UTC");
         assert_eq!(format_utc(1_700_000_000), "2023-11-14 22:13:20 UTC");
         assert_eq!(format_utc(951_782_400), "2000-02-29 00:00:00 UTC");
+    }
+
+    #[test]
+    fn local_formatting_uses_reported_offset() {
+        assert_eq!(format_in_offset(0, 0), "1970-01-01 00:00:00");
+        // 2023-11-14 22:13:20 UTC in UTC+8 (China) is the next day 06:13:20.
+        assert_eq!(format_in_offset(1_700_000_000, 480), "2023-11-15 06:13:20");
+        // In UTC-5 it is 17:13:20 the same day.
+        assert_eq!(format_in_offset(1_700_000_000, -300), "2023-11-14 17:13:20");
+        assert_eq!(format_in_offset(951_782_400, 480), "2000-02-29 08:00:00");
+        // Offset is clamped to the real-world range.
+        let saved = tz_offset();
+        set_tz_offset(i32::MAX);
+        assert_eq!(tz_offset(), Some(14 * 60));
+        set_tz_offset(i32::MIN + 1);
+        assert_eq!(tz_offset(), Some(-14 * 60));
+        set_tz_offset(480);
+        assert_eq!(format_local(1_700_000_000), "2023-11-15 06:13:20");
+        match saved {
+            Some(v) => set_tz_offset(v),
+            None => clear_tz_offset(),
+        }
     }
 }

@@ -12,6 +12,7 @@ use std::collections::HashMap;
 pub const KEY_CONFIG: &str = "easydeploy.config.v1";
 pub const KEY_HOT: &str = "easydeploy.hotreload.v1";
 pub const KEY_UI: &str = "easydeploy.ui.v1";
+pub const KEY_RUNCONFIGS: &str = "easydeploy.runconfigs.v1";
 
 /// Preferences, read from the IDE settings (`host::setting*`) over defaults.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -172,6 +173,102 @@ pub fn save_config(cfg: &Config) -> Result<(), String> {
     host::storage::set(KEY_CONFIG, &text).map_err(|e| format!("Cannot save configuration: {e}"))
 }
 
+/// One deploy entry of a registered Easy Deploy run configuration.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RunConfigRecordEntry {
+    pub active: bool,
+    pub ssh_id: i32,
+    pub profile_id: i32,
+}
+
+/// An Easy Deploy (`easy-deploy-run`) run configuration known to the panel.
+///
+/// The IDE offers no API to list saved run configurations, so the plugin keeps
+/// this registry itself: entries are added when a group is saved as a run
+/// configuration (with the IDE configuration id) and refreshed from the
+/// snapshot whenever the configuration is run in the IDE.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RunConfigRecord {
+    /// IDE run-configuration id when known (created through the panel).
+    pub id: Option<String>,
+    pub name: String,
+    pub entries: Vec<RunConfigRecordEntry>,
+    pub parallel: bool,
+    /// `panel` when created via "存为运行配置", `run` when last seen at run time.
+    pub origin: String,
+    pub updated_at: u64,
+}
+
+/// Inserts or updates `rec` in `list`; keeps the known IDE id and the `panel`
+/// origin when a later run-time snapshot does not carry them.
+pub fn merge_run_config(list: &mut Vec<RunConfigRecord>, mut rec: RunConfigRecord) {
+    let pos = list.iter().position(|r| {
+        let same_id = rec.id.as_deref().is_some_and(|id| !id.is_empty()) && r.id.as_deref() == rec.id.as_deref();
+        let same_name = rec.id.as_deref().unwrap_or("").is_empty() && !rec.name.is_empty() && r.name == rec.name;
+        same_id || same_name
+    });
+    match pos {
+        Some(i) => {
+            if rec.id.as_deref().unwrap_or("").is_empty() {
+                rec.id = list[i].id.clone();
+            }
+            if rec.origin == "run" && list[i].origin == "panel" {
+                rec.origin = "panel".to_owned();
+            }
+            list[i] = rec;
+        }
+        None => list.push(rec),
+    }
+    list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    list.truncate(50);
+}
+
+/// Removes records matching the given IDE id, or the name when no id is given.
+pub fn remove_run_config(list: &mut Vec<RunConfigRecord>, id: &str, name: &str) {
+    let id = id.trim();
+    let name = name.trim();
+    list.retain(|r| {
+        let id_hit = !id.is_empty() && r.id.as_deref() == Some(id);
+        let name_hit = id.is_empty() && !name.is_empty() && r.name == name;
+        !(id_hit || name_hit)
+    });
+}
+
+pub fn load_run_configs() -> Vec<RunConfigRecord> {
+    host::storage::get(KEY_RUNCONFIGS)
+        .ok()
+        .flatten()
+        .and_then(|t| serde_json::from_str::<Vec<RunConfigRecord>>(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_run_configs(list: &[RunConfigRecord]) {
+    if let Ok(text) = serde_json::to_string(list) {
+        let _ = host::storage::set(KEY_RUNCONFIGS, &text);
+    }
+}
+
+/// Records (or updates) one Easy Deploy run configuration and returns the new list.
+pub fn upsert_run_config(rec: RunConfigRecord) -> Vec<RunConfigRecord> {
+    let mut list = load_run_configs();
+    merge_run_config(&mut list, rec);
+    save_run_configs(&list);
+    list
+}
+
+pub fn forget_run_config(id: &str, name: &str) -> Vec<RunConfigRecord> {
+    let mut list = load_run_configs();
+    remove_run_config(&mut list, id, name);
+    save_run_configs(&list);
+    list
+}
+
+pub fn clear_run_configs() {
+    save_run_configs(&[]);
+}
+
 /// UI preferences persisted between sessions.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -258,6 +355,52 @@ mod tests {
         assert_eq!(s.double_click_action, "sftp");
         assert_eq!(s.host_key_policy, "accept-new");
         assert_eq!(s.export_options(), ExportOptions { command: true, upload_profile: true, server_tags: true });
+    }
+
+    #[test]
+    fn run_config_records_merge_and_remove() {
+        let mut list = Vec::new();
+        merge_run_config(&mut list, RunConfigRecord {
+            id: Some("cfg-1".into()),
+            name: "重启".into(),
+            entries: vec![RunConfigRecordEntry { active: true, ssh_id: 1, profile_id: 10 }],
+            parallel: false,
+            origin: "panel".into(),
+            updated_at: 100,
+        });
+        // A run-time snapshot of the same configuration keeps the id and origin.
+        merge_run_config(&mut list, RunConfigRecord {
+            id: None,
+            name: "重启".into(),
+            entries: vec![
+                RunConfigRecordEntry { active: true, ssh_id: 1, profile_id: 10 },
+                RunConfigRecordEntry { active: false, ssh_id: 2, profile_id: 11 },
+            ],
+            parallel: true,
+            origin: "run".into(),
+            updated_at: 200,
+        });
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id.as_deref(), Some("cfg-1"));
+        assert_eq!(list[0].origin, "panel");
+        assert!(list[0].parallel);
+        assert_eq!(list[0].entries.len(), 2);
+        // A configuration only ever seen at run time is added by name.
+        merge_run_config(&mut list, RunConfigRecord {
+            id: None,
+            name: "只运行过".into(),
+            entries: vec![RunConfigRecordEntry { active: true, ssh_id: 2, profile_id: 11 }],
+            parallel: false,
+            origin: "run".into(),
+            updated_at: 300,
+        });
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "只运行过");
+        // Removing by name only removes the id-less record / the matching name.
+        remove_run_config(&mut list, "", "只运行过");
+        assert_eq!(list.len(), 1);
+        remove_run_config(&mut list, "cfg-1", "");
+        assert!(list.is_empty());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 id = "moyisuosheng.easy-deploy"
 name = "Easy Deploy"
-version = "1.5.4"
+version = "1.5.5"
 description = "One-click SSH deployment for OpenIDEA: host book with proxy chains, reusable commands, upload profiles (SFTP/SCP, regex entries, exclude suffixes, pre/post commands), parallel deploy groups, SFTP panel, encrypted import/export and Arthas hot reload — a functional counterpart of the easy-deploy IntelliJ plugin, driven by your system OpenSSH client."
 authors = ["moyisuosheng"]
 license = "MIT"
@@ -8,6 +8,44 @@ homepage = "https://github.com/moyisuosheng/easy-deploy-openidea"
 categories = ["tools"]
 icon = "icons/easy-deploy.svg"
 change-notes = """
+1.5.5 — panel & deploy UX improvements:
+- Disable the webview context menu in the panel so right-click no longer pops up the
+  browser-style Back / Reload / Save As / Print menu.
+- SFTP no longer auto-connects to the remote host: the toolbar now has separate
+  Connect / Disconnect and Refresh buttons, and the remote pane stays idle until you
+  click Connect; switching hosts or re-opening the tab no longer opens an SFTP session.
+- Single-clicking a directory in the SFTP panes now enters it directly (Ctrl/Cmd+click
+  still selects directories for upload / download / delete).
+- Selecting files in the SFTP panes no longer jumps the list back to the top after
+  each click (the scroll offset is kept while staying in the same directory).
+- Fixed the SFTP remote pane showing an empty directory with Windows OpenSSH sftp:
+  its `ls -la` output masks permission bits with `*` (`drwx******`) and prefixes every
+  name with the listed directory (`./name`, `/tmp/name`); the listing parser now
+  accepts the masked modes and strips those prefixes.
+- Host editor gained a Test Connection button next to Save / Cancel; it tests the
+  current (even unsaved) form values without writing anything to the config.
+- Deploy groups can define pre-deploy local tasks (`preTasks`, one shell command per
+  line). They run on the local machine before any upload starts; if a task fails the
+  deploy is aborted and the targets are marked skipped.
+- The `Finished at:` line now prints the machine's local time (the panel / Run
+  configuration page reports its timezone offset) instead of UTC; it falls back to
+  UTC only when no page has reported an offset yet.
+- The Run/Debug Configuration form now follows the IDE's UI language: labels,
+  column headers, picker dialog and messages switch between English and Simplified
+  Chinese based on the IDE locale (`host::locale()`).
+- Removed the bottom-right "Easy Deploy" status bar button (it only opened the
+  panel / showed the running-job count; the right-side tool window button already
+  opens the panel).
+- The Deploy page now shows only registered Easy Deploy (`easy-deploy-run`) run
+  configurations, with a "＋ New run configuration" button that creates an empty
+  Easy Deploy run configuration in the IDE and opens it for editing. Configurations
+  are registered when created there (with their IDE id, so they can be opened
+  directly) or observed while running in the IDE (entries and parallel flag synced
+  from the run snapshot). The SDK has no API to enumerate saved run configurations,
+  so configurations created manually in the IDE and never run are not listed; each
+  record can be removed from the list without deleting the IDE configuration. Legacy
+  deploy groups are no longer shown on the page (still kept in the configuration and
+  usable through the deploy-default / deploy-group commands).
 1.5.4 — fix the upload progress bar not showing up in the panel. The progress log line's level is
 emitted as a bare CSS class on the line element (`ln progress`), which collided with the task
 list's `.progress` mini-bar rule (`width`/`height`/`overflow`), collapsing the whole line into a
@@ -88,8 +126,8 @@ optional = [
 "process:scp" = "当设置中的传输方式选择 SCP 时，调用系统 scp 客户端上传文件。"
 "process:sftp" = "当设置中的传输方式选择 SFTP（默认）时，调用系统 sftp 客户端按批处理脚本上传文件、浏览远程目录以及下载文件。"
 "process:sshpass" = "可选：当本机已安装 sshpass 时，用它把仅保存在当前会话内存中的密码通过环境变量传给 ssh/scp/sftp，实现密码主机的自动执行；未授权时 Windows 上改用 OpenSSH 内置 askpass，其他系统仍可使用密钥认证或交互式终端。"
-"process:powershell" = "可选（仅 Windows）：① 勾选“记住密码 / 私钥口令”时调用 Windows PowerShell 的 DPAPI（ProtectedData，CurrentUser）加密或解密凭据，密文保存在插件存储中，仅当前 Windows 用户可解密；② 浏览或上传 fs.read 范围之外的本地目录（例如被重定向到其他盘的“下载”文件夹）时，用 PowerShell 读取目录列表与文件信息；③ Easy Deploy 运行配置执行时，用 PowerShell 运行等待脚本，把部署日志实时输出到 IDE 的 Run 控制台并返回任务退出码。上传配置中直接填写的单个文件路径不需要该权限。"
-"process:sh" = "可选（仅非 Windows）：Easy Deploy 运行配置在 Run 控制台等待部署任务并回显日志时，调用系统 sh 运行等待脚本（Windows 上改用 process:powershell，不需要该权限）。"
+"process:powershell" = "可选（仅 Windows）：① 勾选“记住密码 / 私钥口令”时调用 Windows PowerShell 的 DPAPI（ProtectedData，CurrentUser）加密或解密凭据，密文保存在插件存储中，仅当前 Windows 用户可解密；② 浏览或上传 fs.read 范围之外的本地目录（例如被重定向到其他盘的“下载”文件夹）时，用 PowerShell 读取目录列表与文件信息；③ Easy Deploy 运行配置执行时，用 PowerShell 运行等待脚本，把部署日志实时输出到 IDE 的 Run 控制台并返回任务退出码；④ 部署分组的“启动前任务”在本机用 PowerShell 按顺序执行命令（例如 mvn clean package）。上传配置中直接填写的单个文件路径不需要该权限。"
+"process:sh" = "可选（仅非 Windows）：① Easy Deploy 运行配置在 Run 控制台等待部署任务并回显日志时，调用系统 sh 运行等待脚本（Windows 上改用 process:powershell，不需要该权限）；② 部署分组的“启动前任务”在本机用 sh -c 执行命令（Windows 上改用 process:powershell）。"
 "clipboard" = "面板中的“复制”按钮把主机地址、命令内容等复制到系统剪贴板。"
 "net:arthas.aliyun.com" = "热更新页面下载 Arthas 工具包时访问 Arthas 官方镜像（https://arthas.aliyun.com）。"
 "net:maven.aliyun.com" = "Arthas 下载地址会重定向到阿里云 Maven 镜像（https://maven.aliyun.com）获取工具包压缩文件。"
@@ -258,10 +296,3 @@ command = "deploy-default"
 menu = "editor.context"
 command = "open-panel"
 
-# --- Status bar -----------------------------------------------------------
-
-[[contributes.statusBar]]
-id = "easy-deploy.status"
-text = "Easy Deploy"
-tooltip = "Easy Deploy — open the panel"
-command = "open-panel"

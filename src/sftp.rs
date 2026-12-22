@@ -259,7 +259,9 @@ pub fn parse_ls_line(line: &str, dir: &str) -> Option<RemoteEntry> {
     if !matches!(first, 'd' | '-' | 'l' | 'c' | 'b' | 'p' | 's') {
         return None;
     }
-    if !mode.chars().skip(1).take(9).all(|c| matches!(c, 'r' | 'w' | 'x' | '-' | 's' | 'S' | 't' | 'T')) {
+    // Windows OpenSSH masks permission bits it cannot map with `*`
+    // (for example `-rw-******` or `drwx******`), so accept `*` here too.
+    if !mode.chars().skip(1).take(9).all(|c| matches!(c, 'r' | 'w' | 'x' | '-' | 's' | 'S' | 't' | 'T' | '*')) {
         return None;
     }
     let _links = it.next()?;
@@ -297,6 +299,12 @@ pub fn parse_ls_line(line: &str, dir: &str) -> Option<RemoteEntry> {
         if let Some((left, _)) = name.split_once(" -> ") {
             name = left.to_owned();
         }
+    }
+    // Windows OpenSSH prints the listed directory in front of every name
+    // (`ls -la .` -> `./name`, `ls -la /tmp` -> `/tmp/name`). A real entry
+    // name never contains a slash, so drop any leading path components.
+    if let Some((_, base)) = name.rsplit_once('/') {
+        name = base.trim().to_owned();
     }
     if name == "." || name == ".." || name.is_empty() {
         return None;
@@ -499,5 +507,55 @@ lrwxrwxrwx    1 root   root       10 Feb 28  2023 current -> app-1.0.jar\n\
     fn pwd_parse() {
         assert_eq!(parse_pwd_output("sftp> pwd\nRemote working directory: /root\n"), Some("/root".into()));
         assert_eq!(parse_pwd_output("garbage"), None);
+    }
+
+    #[test]
+    fn windows_sftp_ls_output_lists_entries() {
+        // Captured from Windows OpenSSH sftp (System32) with stdin commands:
+        // mode bits are masked with `*` and names are prefixed with the
+        // listed directory (`./name`, `/tmp/name`, `/name`).
+        let home = "sftp> pwd\r\nRemote working directory: /home/test\r\nsftp> ls -la .\r\n\
+drwx******    ? test     test         4096 Dec 23 00:20 ./. \r\n\
+drwx******    ? root     root         4096 Dec 23 00:20 ./.. \r\n\
+-rw-******    ? test     test          220 May  8  2026 ./.bash_logout \r\n\
+-rw-******    ? test     test         3526 May  8  2026 ./.bashrc \r\n\
+drwx******    ? test     test         4096 Dec 23 00:20 ./.ssh \r\n\
+-rw-******    ? test     test           12 Dec 23 00:20 ./a file.txt \r\n";
+        let (dir, entries) = parse_list_output(home, "").unwrap();
+        assert_eq!(dir, "/home/test");
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert!(!names.contains(&"."));
+        assert!(!names.contains(&".."));
+        assert!(names.contains(&".bashrc"));
+        assert!(names.contains(&".ssh"));
+        assert!(names.contains(&"a file.txt"));
+        let ssh = entries.iter().find(|e| e.name == ".ssh").unwrap();
+        assert!(ssh.is_dir);
+        assert_eq!(ssh.path, "/home/test/.ssh");
+        assert_eq!(ssh.mode, "drwx******");
+        // Permission bits hidden by the Windows client can only be shown as 0.
+        assert_eq!(ssh.permissions, "700");
+        let bashrc = entries.iter().find(|e| e.name == ".bashrc").unwrap();
+        assert_eq!(bashrc.path, "/home/test/.bashrc");
+
+        // Absolute path listing: names carry the listed path as a prefix.
+        let tmp = "Remote working directory: /home/test\r\nsftp> ls -la /tmp\r\n\
+drwx******    ? root     root         4096 Dec 23 00:20 /tmp/. \r\n\
+drwx******    ? root     root         4096 Dec 23 00:20 /tmp/.. \r\n\
+-rw-r--r--    ? root     root           86 Dec 23 00:18 /tmp/id.pub \r\n";
+        let (dir2, entries2) = parse_list_output(tmp, "/tmp").unwrap();
+        assert_eq!(dir2, "/tmp");
+        assert_eq!(entries2.len(), 1);
+        assert_eq!(entries2[0].name, "id.pub");
+        assert_eq!(entries2[0].path, "/tmp/id.pub");
+
+        // POSIX sftp-server output (unmasked modes, bare names) still works.
+        let posix = "Remote working directory: /root\nsftp> ls -la .\n\
+drwxr-xr-x    2 root root 4096 Dec 22 00:03 logs\n\
+-rw-r--r--    1 root root   12 Dec 22 00:03 app.jar\n";
+        let (dir3, entries3) = parse_list_output(posix, "").unwrap();
+        assert_eq!(dir3, "/root");
+        let names3: Vec<&str> = entries3.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names3, vec!["logs", "app.jar"]);
     }
 }

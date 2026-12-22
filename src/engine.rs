@@ -258,6 +258,8 @@ pub struct TransferFile {
 pub enum Step {
     Note { level: &'static str, text: String },
     Fail { message: String },
+    /// A shell command run on this machine (e.g. a pre-deploy build step).
+    Local { command: String, label: String },
     Exec { host_id: i32, command: String, label: String, expected: i32, announce: Announce },
     Sftp { host_id: i32, lines: Vec<String>, label: String, files: Vec<TransferFile> },
     Scp { host_id: i32, recursive: bool, sources: Vec<String>, target: String, label: String, files: Vec<TransferFile> },
@@ -555,6 +557,10 @@ pub struct JobTarget {
     pub profile_id: Option<i32>,
     pub name: String,
     pub status: RunStatus,
+    /// True for the synthetic "pre-deploy tasks" target: while it is unfinished
+    /// no other target of the job may start (and if it fails, the rest are
+    /// skipped).
+    pub prelude: bool,
     pub steps: VecDeque<Step>,
     pub total_steps: usize,
     pub done_steps: usize,
@@ -578,6 +584,7 @@ impl JobTarget {
             profile_id,
             name,
             status: RunStatus::Pending,
+            prelude: false,
             steps: VecDeque::from(steps),
             total_steps: total,
             done_steps: 0,
@@ -601,6 +608,7 @@ impl JobTarget {
             profile_id: None,
             name: String::new(),
             status: RunStatus::Pending,
+            prelude: false,
             steps: VecDeque::new(),
             total_steps: 0,
             done_steps: 0,
@@ -1545,6 +1553,50 @@ impl EasyDeploy {
         host::run_captured(&hc, None, None, Some(opts)).map_err(|e| self.map_spawn_error("执行远程命令", &e))
     }
 
+    /// Tests a host described by the editor form (it may be unsaved), using
+    /// `password` / `passphrase` when provided. Nothing is persisted: the form
+    /// host is only used to build this one SSH command.
+    pub fn test_adhoc_host(
+        &mut self,
+        server: SshServer,
+        password: Option<String>,
+        passphrase: Option<String>,
+        command: &str,
+    ) -> Result<openidea_plugin::ProcessOutput, OpError> {
+        // The proxy itself is always a saved host; the target is the form host.
+        let chain = match server.proxy {
+            Some(pid) => {
+                let pc = ssh_args::resolve_chain(&self.cfg.ssh_servers, pid).map_err(|e| auth_error(&e, &self.cfg))?;
+                let mut jumps = pc.jumps;
+                jumps.push(pc.target);
+                ssh_args::Chain { jumps, target: server }
+            }
+            None => ssh_args::Chain { jumps: Vec::new(), target: server },
+        };
+        let ids: Vec<i32> = chain.hosts().iter().map(|h| h.id).collect();
+        self.hydrate_secrets(&ids);
+        let temp_id = chain.target.id;
+        let mut secrets = self.secrets.by_host.clone();
+        let mut sec = secrets.get(&temp_id).cloned().unwrap_or_default();
+        if let Some(pw) = password.filter(|p| !p.is_empty()) {
+            sec.password = Some(pw);
+        }
+        if let Some(pp) = passphrase.filter(|p| !p.is_empty()) {
+            sec.passphrase = Some(pp);
+        }
+        if !sec.is_empty() {
+            secrets.insert(temp_id, sec);
+        }
+        let sshpass = self.sshpass_available();
+        let askpass = self.askpass_helper();
+        let io = self.settings.io_options(sshpass, askpass);
+        let built = ssh_args::build(&chain, &Purpose::Exec(command.to_owned()), &secrets, &io)
+            .map_err(|e| auth_error(&e, &self.cfg))?;
+        let hc = to_host_command(&built);
+        let opts = host::ProcessOptions { max_output_bytes: Some(64 * 1024), buffer_bytes: None };
+        host::run_captured(&hc, None, None, Some(opts)).map_err(|e| self.map_spawn_error("执行远程命令", &e))
+    }
+
     /// Runs an `sftp` batch synchronously, feeding the commands through its
     /// standard input (`-b` would imply BatchMode=yes and skip password or
     /// passphrase authentication).
@@ -1656,6 +1708,24 @@ impl EasyDeploy {
         // Every host must be ready before the parallel job starts, otherwise a
         // missing password would only surface mid-deploy.
         let mut targets = Vec::new();
+        // Group-level local pre-deploy tasks (e.g. `mvn clean package`) run as
+        // a synthetic first target: nothing else starts until it succeeds, and
+        // a failure skips all remaining targets.
+        let pre_tasks: Vec<String> = group
+            .pre_tasks
+            .iter()
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty())
+            .collect();
+        if !pre_tasks.is_empty() {
+            let mut steps = vec![info(format!("启动前任务：在本机按顺序执行 {} 条命令", pre_tasks.len()))];
+            for (i, cmd) in pre_tasks.iter().enumerate() {
+                steps.push(Step::Local { command: cmd.clone(), label: format!("启动前任务 {}/{}", i + 1, pre_tasks.len()) });
+            }
+            let mut t = JobTarget::new(0, 0, "本机".to_owned(), None, "启动前任务".to_owned(), steps);
+            t.prelude = true;
+            targets.push(t);
+        }
         for (i, entry) in active.iter().enumerate() {
             let tid = (i + 1) as i32;
             let server = self.cfg.server(entry.ssh_id).cloned();
@@ -1771,6 +1841,16 @@ impl EasyDeploy {
                 if running >= limit {
                     break;
                 }
+                // A failed/cancelled pre-deploy target aborts the whole deploy:
+                // skip every remaining target (serial and parallel alike).
+                if job.targets.iter().any(|t| t.prelude && matches!(t.status, RunStatus::Failed | RunStatus::Cancelled)) {
+                    for t in job.targets.iter_mut() {
+                        if t.status == RunStatus::Pending {
+                            t.status = RunStatus::Skipped;
+                        }
+                    }
+                    break;
+                }
                 if !job.parallel && job.targets.iter().any(|t| matches!(t.status, RunStatus::Failed | RunStatus::Cancelled)) {
                     for t in job.targets.iter_mut() {
                         if t.status == RunStatus::Pending {
@@ -1779,7 +1859,9 @@ impl EasyDeploy {
                     }
                     break;
                 }
-                let Some(idx) = job.targets.iter().position(|t| t.status == RunStatus::Pending) else { break };
+                // While the pre-deploy target is unfinished nothing else may start.
+                let prelude_gate = job.targets.iter().any(|t| t.prelude && !t.status.is_finished());
+                let Some(idx) = job.targets.iter().position(|t| t.status == RunStatus::Pending && (!prelude_gate || t.prelude)) else { break };
                 let mut target = std::mem::replace(&mut job.targets[idx], JobTarget::placeholder());
                 target.status = RunStatus::Running;
                 if target.started.is_none() {
@@ -1835,7 +1917,9 @@ impl EasyDeploy {
                 target.finished = Some(localpath::now_unix());
                 target.active_label = None;
                 target.recompute_percent();
-                let line = format!("Finished at: {}", localpath::format_utc(localpath::now_unix()));
+                // Local wall-clock time when the webview reported the machine's
+                // timezone; falls back to UTC otherwise.
+                let line = format!("Finished at: {}", localpath::format_local(localpath::now_unix()));
                 self.push_target_log(target, "info", &line);
                 return;
             };
@@ -2016,6 +2100,49 @@ impl EasyDeploy {
         let now = localpath::now_unix();
         let now_ms = localpath::now_millis();
         match step {
+            Step::Local { command, label } => {
+                let is_windows = self.host_is_windows();
+                if is_windows && !self.can_run_powershell() {
+                    return Err(OpError::msg(
+                        "denied",
+                        "启动前任务需要可选权限 process:powershell（用于在本机执行部署前的命令）。请在 设置 → 插件 → Easy Deploy → 权限 中授权后重试。",
+                    ));
+                }
+                if !is_windows && !self.caps.iter().any(|c| c == "process:sh") {
+                    return Err(OpError::msg(
+                        "denied",
+                        "启动前任务需要可选权限 process:sh（用于在本机执行部署前的命令）。请在 设置 → 插件 → Easy Deploy → 权限 中授权后重试。",
+                    ));
+                }
+                let cmd = if is_windows {
+                    let mut c = host::Command::new("powershell");
+                    c.args = vec![
+                        "-NoLogo".to_owned(),
+                        "-NoProfile".to_owned(),
+                        "-NonInteractive".to_owned(),
+                        "-ExecutionPolicy".to_owned(),
+                        "Bypass".to_owned(),
+                        "-Command".to_owned(),
+                        command.clone(),
+                    ];
+                    c
+                } else {
+                    let mut c = host::Command::new("sh");
+                    c.args = vec!["-c".to_owned(), command.clone()];
+                    c
+                };
+                self.push_target_log(target, "info", &format!("{label}: {command}"));
+                let child = host::start(&cmd, None).map_err(|e| self.map_spawn_error("启动本机命令", &e))?;
+                Ok(ActiveStep {
+                    step: step.clone(),
+                    label: label.clone(),
+                    child,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    started: now,
+                    transfer: None,
+                })
+            }
             Step::Exec { host_id, command, label, .. } => {
                 let server = self
                     .cfg
@@ -2161,6 +2288,7 @@ impl EasyDeploy {
         }
         let (expected, label, announce) = match &active.step {
             Step::Exec { expected, label, announce, .. } => (*expected, label.clone(), announce.clone()),
+            Step::Local { label, .. } => (0, label.clone(), Announce::None),
             Step::Sftp { label, .. } | Step::Scp { label, .. } => (0, label.clone(), Announce::None),
             _ => (0, active.label.clone(), Announce::None),
         };
@@ -2213,9 +2341,6 @@ impl EasyDeploy {
     /// Pushes all pending job summaries, log lines and completion events to
     /// the web panel and sends the completion notification.
     pub fn flush_jobs(&mut self) {
-        let running = self.jobs.list.iter().filter(|j| j.status == RunStatus::Running).count();
-        update_status_item(running);
-
         for job in self.jobs.list.iter_mut() {
             if job.done_sent {
                 continue;
@@ -2289,19 +2414,6 @@ fn mirror_run_log(job: &Job) {
         let code = if job.status == RunStatus::Success { "0" } else { "1" };
         let _ = host::fs::write_file(done_path, code);
     }
-}
-
-/// Updates the status bar item with the number of running jobs.
-pub fn update_status_item(running: usize) {
-    let text = if running > 0 { format!("Easy Deploy: {running} 运行中") } else { "Easy Deploy".to_owned() };
-    host::set_status_item(
-        "easy-deploy.status",
-        &openidea_plugin::StatusItem {
-            text,
-            tooltip: Some("Easy Deploy — 点击打开面板".to_owned()),
-            command: Some("open-panel".to_owned()),
-        },
-    );
 }
 
 /// An empty but valid copy of a [`Command`] (used when the web view sends

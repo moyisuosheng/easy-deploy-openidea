@@ -17,7 +17,7 @@ pub mod store;
 pub mod vault;
 
 use crate::engine::{
-    host_error, job_detail, job_summary, to_host_command, update_status_item, JobTarget, Jobs, LocalEntry, LogLine, OpError,
+    host_error, job_detail, job_summary, to_host_command, JobTarget, Jobs, LocalEntry, LogLine, OpError,
 };
 use crate::hotreload::HotState;
 use crate::model::{
@@ -320,6 +320,7 @@ impl EasyDeploy {
             "ui": self.ui,
             "sshpass": sshpass,
             "locale": host::locale(),
+            "runConfigs": store::load_run_configs(),
             "projectRoot": self.project_root_of(ctx),
             "jobs": jobs,
             "opLog": self.op_log,
@@ -473,6 +474,20 @@ impl EasyDeploy {
 
     fn dispatch(&mut self, op: &str, msg: &Value, ctx: &Invocation) -> Result<Value, OpError> {
         match op {
+            "tz-offset" => {
+                // The panel / Run config webview reports the machine's local
+                // timezone (minutes east of UTC) once on load; WASI has no
+                // timezone database, so the engine needs it to render local
+                // wall-clock timestamps in logs.
+                let minutes = msg
+                    .get("offsetMinutes")
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v.round() as i64)
+                    .ok_or_else(|| OpError::invalid("缺少参数：offsetMinutes"))?;
+                let clamped = minutes.clamp(-14 * 60, 14 * 60) as i32;
+                localpath::set_tz_offset(clamped);
+                Ok(json!({ "offsetMinutes": clamped }))
+            }
             "ready" | "refresh" => Ok(self.state_json(ctx)),
             "save-ui" => {
                 let prefs: UiPrefs = serde_json::from_value(msg.get("prefs").cloned().unwrap_or(Value::Null))
@@ -619,6 +634,7 @@ impl EasyDeploy {
                 self.pending_import = None;
                 self.ui.selected_host = None;
                 self.ui.selected_group = None;
+                store::clear_run_configs();
                 store::save_ui(&self.ui);
                 self.push_op_log("warn", "All Easy Deploy configuration was cleaned");
                 Ok(self.state_json(ctx))
@@ -771,8 +787,46 @@ impl EasyDeploy {
             }
             "runconfig-state" => Ok(self.runconfig_state()),
             "open-run-configs" => {
-                host::open_edit_configurations(None).map_err(|e| host_error("打开运行配置", &e))?;
+                let config_id = msg.get("configId").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+                host::open_edit_configurations(config_id).map_err(|e| host_error("打开运行配置", &e))?;
                 Ok(json!({}))
+            }
+            "runconfig-forget" => {
+                let id = msg.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let name = msg.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                store::forget_run_config(id, name);
+                Ok(self.state_json(ctx))
+            }
+            "new-runconfig" => {
+                // Create an empty Easy Deploy run configuration in the IDE and
+                // open it for editing; it is registered so the deploy page lists it.
+                let raw = msg.get("name").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+                let name = if raw.is_empty() { "新部署配置" } else { raw };
+                let draft = openidea_plugin::RunConfigDraft {
+                    id: None,
+                    type_id: RUN_CONFIG_VIEW.to_owned(),
+                    name: name.to_owned(),
+                    command: None,
+                    args: Vec::new(),
+                    cwd: None,
+                    env: Vec::new(),
+                    params: vec![
+                        (runconfig::PARAM_PROFILES.to_owned(), "[]".to_owned()),
+                        (runconfig::PARAM_PARALLEL.to_owned(), "0".to_owned()),
+                    ],
+                    allow_parallel: true,
+                };
+                let id = host::upsert_run_configuration(&draft).map_err(|e| host_error("创建运行配置", &e))?;
+                store::upsert_run_config(store::RunConfigRecord {
+                    id: Some(id.clone()),
+                    name: name.to_owned(),
+                    entries: Vec::new(),
+                    parallel: false,
+                    origin: "panel".to_owned(),
+                    updated_at: localpath::now_unix(),
+                });
+                let _ = host::open_edit_configurations(Some(&id));
+                Ok(self.state_json(ctx))
             }
             // Saves a deploy group as an Easy Deploy run configuration and opens
             // the Run/Debug Configurations dialog on it.
@@ -804,6 +858,20 @@ impl EasyDeploy {
                     allow_parallel: true,
                 };
                 let id = host::upsert_run_configuration(&draft).map_err(|e| host_error("创建运行配置", &e))?;
+                // Remember the configuration so the deploy page can list it
+                // (the IDE has no API to enumerate saved run configurations).
+                store::upsert_run_config(store::RunConfigRecord {
+                    id: Some(id.clone()),
+                    name: group.name.clone(),
+                    entries: group
+                        .entries
+                        .iter()
+                        .map(|e| store::RunConfigRecordEntry { active: e.active, ssh_id: e.ssh_id, profile_id: e.profile_id })
+                        .collect(),
+                    parallel: group.parallel,
+                    origin: "panel".to_owned(),
+                    updated_at: localpath::now_unix(),
+                });
                 let _ = host::open_edit_configurations(Some(&id));
                 Ok(json!({ "id": id }))
             }
@@ -816,9 +884,27 @@ impl EasyDeploy {
     // -----------------------------------------------------------------------
 
     fn op_test_connection(&mut self, msg: &Value) -> Result<Value, OpError> {
-        let host_id = arg_i32(msg, "hostId")?;
         let started = Instant::now();
-        let out = self.exec_remote_sync(host_id, "echo EasyDeploy-connected", 64 * 1024)?;
+        let out = if let Some(server_val) = msg.get("server").filter(|v| !v.is_null()) {
+            // The host editor's "test connection" sends the (possibly unsaved)
+            // form fields: build one SSH command from them without saving.
+            let mut server: SshServer = serde_json::from_value(server_val.clone())
+                .map_err(|e| OpError::invalid(format!("主机数据格式错误：{e}")))?;
+            if server.port == 0 {
+                server.port = 22;
+            }
+            if !crate::model::safe_host_token(server.username.trim(), false)
+                || !crate::model::safe_host_token(server.ip.trim(), true)
+            {
+                return Err(OpError::invalid("主机地址或用户名不合法：不能以 - 开头，也不能包含空格或特殊字符。"));
+            }
+            let password = msg.get("password").and_then(|v| v.as_str()).map(|s| s.to_owned());
+            let passphrase = msg.get("passphrase").and_then(|v| v.as_str()).map(|s| s.to_owned());
+            self.test_adhoc_host(server, password, passphrase, "echo EasyDeploy-connected")?
+        } else {
+            let host_id = arg_i32(msg, "hostId")?;
+            self.exec_remote_sync(host_id, "echo EasyDeploy-connected", 64 * 1024)?
+        };
         let ms = started.elapsed().as_millis() as u64;
         if out.status == Some(0) {
             Ok(json!({ "ok": true, "latencyMs": ms, "output": out.stdout.trim() }))
@@ -1164,7 +1250,6 @@ impl Plugin for EasyDeploy {
         self.askpass_checked = false;
         let _ = self.askpass_helper();
         self.sanitize_ui();
-        update_status_item(0);
         host::log(
             LogLevel::Info,
             &format!(

@@ -18,7 +18,9 @@
 use crate::engine::{Job, JobTarget, OpError};
 use crate::localpath;
 use crate::model::Command;
+use crate::store;
 use crate::EasyDeploy;
+use crate::VIEW_ID;
 use openidea_plugin::{host, Invocation};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -219,7 +221,13 @@ impl EasyDeploy {
                 })
             })
             .collect();
-        json!({ "servers": servers, "profiles": profiles })
+        json!({
+            "servers": servers,
+            "profiles": profiles,
+            // The IDE's UI language as a BCP 47 tag (`en`, `zh-CN`, ...); the
+            // embedded form follows it so its labels match the host dialog.
+            "locale": host::locale(),
+        })
     }
 
     /// `prepareCommand` of the Easy Deploy run configuration: starts the
@@ -229,7 +237,7 @@ impl EasyDeploy {
         let raw = arg.ok_or_else(|| OpError::invalid("运行配置参数缺失：该命令只由 Run/Debug Configurations 调用。"))?;
         let snap: Snapshot = serde_json::from_str(raw).map_err(|e| OpError::invalid(format!("运行配置数据格式错误：{e}")))?;
         let entries = parse_entries(snap.params.get(PARAM_PROFILES).map(String::as_str).unwrap_or("")).map_err(OpError::invalid)?;
-        let active: Vec<RunConfigEntry> = entries.into_iter().filter(|e| e.active).collect();
+        let active: Vec<RunConfigEntry> = entries.iter().filter(|e| e.active).cloned().collect();
         if active.is_empty() {
             return Err(OpError::invalid(
                 "运行配置没有启用任何部署项：请在“Deploy profile”表格中添加主机与上传配置，并勾选 Active 后重试。",
@@ -239,6 +247,26 @@ impl EasyDeploy {
             Some(v) if v == "1" || v == "true" => true,
             _ => false,
         };
+        // Remember this configuration in the deploy page's list (the IDE has
+        // no API to list saved run configurations; the snapshot is what we see).
+        let title_for_record = if snap.name.trim().is_empty() { "Run configuration".to_owned() } else { snap.name.trim().to_owned() };
+        let run_configs = store::upsert_run_config(store::RunConfigRecord {
+            id: None,
+            name: title_for_record,
+            entries: entries
+                .iter()
+                .map(|e| store::RunConfigRecordEntry { active: e.active, ssh_id: e.ssh_id, profile_id: e.profile_id })
+                .collect(),
+            parallel,
+            origin: "run".to_owned(),
+            updated_at: localpath::now_unix(),
+        });
+        // Push the refreshed registry to an open panel right away, so the
+        // deploy page shows the configuration without a manual refresh.
+        let _ = host::post_view_message(
+            VIEW_ID,
+            &json!({ "op": "run-configs", "runConfigs": run_configs }).to_string(),
+        );
         let is_windows = self.host_is_windows();
         if is_windows && !self.can_run_powershell() {
             return Err(OpError::msg(

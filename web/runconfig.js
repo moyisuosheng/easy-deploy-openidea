@@ -28,6 +28,158 @@
 
   function $(id) { return document.getElementById(id); }
 
+  // ------------------------------------------------------------------
+  // UI language: follows the IDE's UI language (`locale` in the
+  // runconfig-state reply — host::locale(), e.g. "en" / "zh-CN").
+  // English is the default markup; Chinese when the IDE reports zh-*.
+  // ------------------------------------------------------------------
+  var STRINGS = {
+    en: {
+      label: 'Deploy profile:',
+      addTitle: 'Add a deploy entry (choose host and upload profile)',
+      removeTitle: 'Remove the selected deploy entry',
+      colActive: 'Active',
+      colServer: 'Server',
+      colProfile: 'Profile',
+      colLocal: 'Local',
+      colRemote: 'Remote',
+      colCommand: 'Command',
+      emptyTitle: 'No deploy entries to show',
+      emptySub: 'Click ＋ above to choose a host and upload profile; when you press <b>Run</b>, the IDE\'s Before launch tasks run first, then uploads run in order (or in parallel) with their pre/post commands.',
+      parallelLabel: 'Allow parallel upload',
+      parallelTitle: 'Upload all Active deploy entries at the same time; the concurrency limit comes from "Parallel uploads per group" in the Easy Deploy settings',
+      pickerAria: 'Select Upload Profile',
+      pickerTitle: 'Select Upload Profile',
+      pickerClose: 'Close',
+      pickerServer: 'Server',
+      pickerProfile: 'Upload profile',
+      searchServer: 'Search hosts (IP / user / tag)…',
+      searchProfile: 'Search upload profiles (name / remote dir / file)…',
+      cancel: 'Cancel',
+      ok: 'OK',
+      msgUnknownError: 'Unknown error',
+      msgDeletedHost: 'Deleted host #',
+      msgDeletedProfile: 'Deleted upload profile #',
+      msgHostMismatch: 'This upload profile belongs to another host',
+      msgHostMismatchSuffix: '(host mismatch)',
+      titleActive: 'Active: include this entry when running',
+      titleCommandNone: 'None',
+      titleRemoveRow: 'Remove this deploy entry',
+      rowPrefix: 'Row {n}: ',
+      errHostMissing: 'Host #{n} does not exist',
+      errProfileMissing: 'Upload profile #{n} does not exist',
+      errProfileOwner: 'Upload profile [{p}] does not belong to host [{s}]',
+      msgLoading: 'Loading hosts and upload profiles…',
+      msgLoadFailed: 'Cannot read hosts and upload profiles: ',
+      msgLoadFailedTail: ' (existing entries can still be saved)',
+      msgNoEntries: 'No deploy entries yet: click ＋ at the top right to choose a host and upload profile.',
+      listNoServerMatch: 'No matching hosts',
+      listPickServer: 'Select a host on the left first',
+      listNoProfileMatch: 'No matching upload profiles',
+      listNoProfilesForHost: 'This host has no upload profiles yet; create one in the Easy Deploy panel first',
+      hintDuplicate: 'This deploy entry already exists',
+      msgNoHosts: 'No hosts yet: add a host and upload profile in the Easy Deploy panel first.',
+      msgPageOnlyInRunConfig: 'This page can only be used in the Run/Debug Configurations dialog of OpenIDEA.',
+      msgReadSnapFailed: 'Cannot read the run configuration: ',
+      msgSaveFailed: 'Cannot save the run configuration: ',
+      msgNotInOpenIDEA: 'Not running inside OpenIDEA',
+      msgRpcTimeout: 'The plugin did not respond ({op})',
+      msgRpcError: 'The plugin returned an error',
+      errSep: '; '
+    },
+    zh: {
+      label: '部署配置：',
+      addTitle: '添加部署项（选择主机与上传配置）',
+      removeTitle: '移除选中的部署项',
+      colActive: '启用',
+      colServer: '主机',
+      colProfile: '上传配置',
+      colLocal: '本地',
+      colRemote: '远端',
+      colCommand: '命令',
+      emptyTitle: '没有要显示的部署项',
+      emptySub: '点击上方 ＋ 选择主机与上传配置；按 <b>Run</b> 时先执行 IDE 的 Before launch 任务，再按顺序（或并行）上传并执行前置/后置命令。',
+      parallelLabel: 'Allow parallel upload（并行上传）',
+      parallelTitle: '同时上传所有 Active 的部署项；并发数取 Easy Deploy 设置中的“每个分组的并行上传数”',
+      pickerAria: '选择上传配置',
+      pickerTitle: '选择上传配置',
+      pickerClose: '关闭',
+      pickerServer: '主机',
+      pickerProfile: '上传配置',
+      searchServer: '搜索主机（IP / 用户名 / 标签）…',
+      searchProfile: '搜索上传配置（名称 / 远端目录 / 文件）…',
+      cancel: '取消',
+      ok: '确定',
+      msgUnknownError: '未知错误',
+      msgDeletedHost: '已删除的主机 #',
+      msgDeletedProfile: '已删除的上传配置 #',
+      msgHostMismatch: '该上传配置属于其他主机',
+      msgHostMismatchSuffix: '（主机不匹配）',
+      titleActive: 'Active：是否在运行时启用',
+      titleCommandNone: '无',
+      titleRemoveRow: '移除该部署项',
+      rowPrefix: '第 {n} 行：',
+      errHostMissing: '主机 #{n} 不存在',
+      errProfileMissing: '上传配置 #{n} 不存在',
+      errProfileOwner: '上传配置 [{p}] 不属于主机 [{s}]',
+      msgLoading: '正在加载主机与上传配置…',
+      msgLoadFailed: '无法读取主机与上传配置：',
+      msgLoadFailedTail: '（仍可保存已有配置）',
+      msgNoEntries: '尚未添加部署项：点击右上角 ＋ 选择主机与上传配置。',
+      listNoServerMatch: '没有匹配的主机',
+      listPickServer: '请先在左侧选择主机',
+      listNoProfileMatch: '没有匹配的上传配置',
+      listNoProfilesForHost: '该主机还没有上传配置，请先在 Easy Deploy 面板中创建',
+      hintDuplicate: '该部署项已经存在',
+      msgNoHosts: '还没有主机：请先在 Easy Deploy 面板中新增主机与上传配置。',
+      msgPageOnlyInRunConfig: '此页面只能在 OpenIDEA 的运行/调试配置中使用。',
+      msgReadSnapFailed: '无法读取运行配置：',
+      msgSaveFailed: '无法保存运行配置：',
+      msgNotInOpenIDEA: '当前不在 OpenIDEA 中',
+      msgRpcTimeout: '插件未响应（{op}）',
+      msgRpcError: '插件返回错误',
+      errSep: '；'
+    }
+  };
+  var lang = 'en';
+
+  function isZhLocale(locale) {
+    return /^zh(?:$|[-_])/i.test(String(locale || ''));
+  }
+
+  function t(key, vars) {
+    var table = STRINGS[lang] || STRINGS.en;
+    var s = Object.prototype.hasOwnProperty.call(table, key) ? table[key] : STRINGS.en[key];
+    if (s == null) return key;
+    if (vars) {
+      s = s.replace(/\{(\w+)\}/g, function (m, k) {
+        return Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : m;
+      });
+    }
+    return s;
+  }
+
+  // Applies `locale` to every element carrying data-i18n* attributes and
+  // returns true when the effective language changed.
+  function applyLocale(locale) {
+    var next = isZhLocale(locale) ? 'zh' : 'en';
+    if (next === lang) return false;
+    lang = next;
+    try { document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'; } catch (e) { /* ignore */ }
+    var i;
+    var nodes = document.querySelectorAll('[data-i18n]');
+    for (i = 0; i < nodes.length; i++) nodes[i].textContent = t(nodes[i].getAttribute('data-i18n'));
+    var htmlNodes = document.querySelectorAll('[data-i18n-html]');
+    for (i = 0; i < htmlNodes.length; i++) htmlNodes[i].innerHTML = t(htmlNodes[i].getAttribute('data-i18n-html'));
+    var titleNodes = document.querySelectorAll('[data-i18n-title]');
+    for (i = 0; i < titleNodes.length; i++) titleNodes[i].setAttribute('title', t(titleNodes[i].getAttribute('data-i18n-title')));
+    var phNodes = document.querySelectorAll('[data-i18n-placeholder]');
+    for (i = 0; i < phNodes.length; i++) phNodes[i].setAttribute('placeholder', t(phNodes[i].getAttribute('data-i18n-placeholder')));
+    var ariaNodes = document.querySelectorAll('[data-i18n-aria]');
+    for (i = 0; i < ariaNodes.length; i++) ariaNodes[i].setAttribute('aria-label', t(ariaNodes[i].getAttribute('data-i18n-aria')));
+    return true;
+  }
+
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
@@ -35,7 +187,7 @@
   }
 
   function errMsg(err) {
-    if (!err) return '未知错误';
+    if (!err) return t('msgUnknownError');
     if (typeof err === 'string') return err;
     if (err.message) return String(err.message);
     try { return JSON.stringify(err); } catch (e) { return String(err); }
@@ -47,13 +199,13 @@
   function rpc(op, payload) {
     return new Promise(function (resolve, reject) {
       if (!api || typeof api.postMessage !== 'function') {
-        reject(new Error('当前不在 OpenIDEA 中'));
+        reject(new Error(t('msgNotInOpenIDEA')));
         return;
       }
       var rid = ++seq;
       var timer = setTimeout(function () {
         delete pending[rid];
-        reject(new Error('插件未响应（' + op + '）'));
+        reject(new Error(t('msgRpcTimeout', { op: op })));
       }, 6000);
       pending[rid] = {
         resolve: function (value) { clearTimeout(timer); resolve(value); },
@@ -77,7 +229,7 @@
     var waiter = pending[msg.id];
     delete pending[msg.id];
     if (msg.ok) waiter.resolve(msg.data);
-    else waiter.reject(msg.error || { message: '插件返回错误' });
+    else waiter.reject(msg.error || { message: t('msgRpcError') });
   }
 
   async function loadBackend() {
@@ -88,6 +240,12 @@
         profiles: Array.isArray(data && data.profiles) ? data.profiles : []
       };
       backendError = '';
+      // The IDE may have switched UI language since the last load.
+      if (applyLocale(data && data.locale)) {
+        renderTable();
+        updateErrors();
+        if (picker) renderPicker();
+      }
     } catch (e) {
       backendError = errMsg(e);
     }
@@ -184,7 +342,7 @@
         syncFromSnap();
       }
     } catch (e) {
-      setMsg(true, '无法保存运行配置：' + errMsg(e));
+      setMsg(true, t('msgSaveFailed') + errMsg(e));
     }
   }
 
@@ -207,7 +365,7 @@
       serverText = esc(server.ip + ':' + server.port);
       serverTitle = esc([server.label, server.username + '@' + server.ip + ':' + server.port, server.tag].filter(Boolean).join(' · '));
     } else {
-      serverText = '<span class="missing">已删除的主机 #' + esc(row.sshId) + '</span>';
+      serverText = '<span class="missing">' + esc(t('msgDeletedHost')) + esc(row.sshId) + '</span>';
     }
     if (profile) {
       profileText = esc(profile.name);
@@ -219,19 +377,19 @@
       remoteText = esc(profile.location || '—');
       command = commandText(profile);
       if (server && profile.sshId !== server.id) {
-        profileText = '<span class="missing" title="该上传配置属于其他主机">' + profileText + '（主机不匹配）</span>';
+        profileText = '<span class="missing" title="' + esc(t('msgHostMismatch')) + '">' + profileText + esc(t('msgHostMismatchSuffix')) + '</span>';
       }
     } else {
-      profileText = '<span class="missing">已删除的上传配置 #' + esc(row.profileId) + '</span>';
+      profileText = '<span class="missing">' + esc(t('msgDeletedProfile')) + esc(row.profileId) + '</span>';
     }
     return '<tr class="' + (index === selectedIndex ? 'selected' : '') + '" data-row="' + index + '">' +
-      '<td class="col-active"><input type="checkbox" class="row-active" data-row="' + index + '"' + (row.active ? ' checked' : '') + ' title="Active：是否在运行时启用"></td>' +
+      '<td class="col-active"><input type="checkbox" class="row-active" data-row="' + index + '"' + (row.active ? ' checked' : '') + ' title="' + esc(t('titleActive')) + '"></td>' +
       '<td class="col-server" title="' + serverTitle + '">' + serverText + '</td>' +
       '<td class="col-profile" title="' + profileTitle + '">' + profileText + '</td>' +
       '<td class="col-local" title="' + localTitle + '">' + localText + '</td>' +
       '<td class="col-remote mono" title="' + esc(profile ? profile.location || '' : '') + '">' + remoteText + '</td>' +
-      '<td class="col-command" title="' + esc(command || '无') + '">' + esc(command || '—') + '</td>' +
-      '<td class="col-act"><button class="rc-row-del" type="button" data-del="' + index + '" title="移除该部署项">✕</button></td>' +
+      '<td class="col-command" title="' + esc(command || t('titleCommandNone')) + '">' + esc(command || '—') + '</td>' +
+      '<td class="col-act"><button class="rc-row-del" type="button" data-del="' + index + '" title="' + esc(t('titleRemoveRow')) + '">✕</button></td>' +
       '</tr>';
   }
 
@@ -252,14 +410,14 @@
   function validateRows() {
     var errs = [];
     rows.forEach(function (row, index) {
-      var prefix = '第 ' + (index + 1) + ' 行：';
+      var prefix = t('rowPrefix', { n: index + 1 });
       var server = serverById(row.sshId);
       var profile = profileById(row.profileId);
-      if (!server) errs.push(prefix + '主机 #' + row.sshId + ' 不存在');
+      if (!server) errs.push(prefix + t('errHostMissing', { n: row.sshId }));
       if (!profile) {
-        errs.push(prefix + '上传配置 #' + row.profileId + ' 不存在');
+        errs.push(prefix + t('errProfileMissing', { n: row.profileId }));
       } else if (server && profile.sshId !== server.id) {
-        errs.push(prefix + '上传配置 [' + profile.name + '] 不属于主机 [' + server.label + ']');
+        errs.push(prefix + t('errProfileOwner', { p: profile.name, s: server.label }));
       }
     });
     return errs;
@@ -279,15 +437,15 @@
     if (!backendLoaded) {
       // Hosts and profiles are still loading: do not flag existing rows as
       // missing before the data arrives.
-      setMsg(false, '正在加载主机与上传配置…');
+      setMsg(false, t('msgLoading'));
     } else if (backendError) {
-      setMsg(true, '无法读取主机与上传配置：' + backendError + (rows.length ? '（仍可保存已有配置）' : ''));
+      setMsg(true, t('msgLoadFailed') + backendError + (rows.length ? t('msgLoadFailedTail') : ''));
     } else if (rows.length) {
       errs = validateRows();
-      if (errs.length) setMsg(true, errs.join('；'));
+      if (errs.length) setMsg(true, errs.join(t('errSep')));
       else setMsg(false, '');
     } else {
-      setMsg(false, '尚未添加部署项：点击右上角 ＋ 选择主机与上传配置。');
+      setMsg(false, t('msgNoEntries'));
     }
     if (RC) {
       try {
@@ -326,7 +484,7 @@
       return '<div class="rc-item' + (selected ? ' selected' : '') + '" data-server="' + s.id + '">' +
         '<span class="rc-item-main mono">' + esc(s.ip + ':' + s.port) + '</span>' +
         '<span class="rc-item-sub">' + esc(sub) + '</span></div>';
-    }).join('') : '<div class="rc-list-empty">没有匹配的主机</div>';
+    }).join('') : '<div class="rc-list-empty">' + esc(t('listNoServerMatch')) + '</div>';
     $('rc-server-list').innerHTML = serverHtml;
 
     var profiles = backend.profiles.filter(function (p) {
@@ -336,10 +494,10 @@
     });
     var profileHtml;
     if (!picker.serverId) {
-      profileHtml = '<div class="rc-list-empty">请先在左侧选择主机</div>';
+      profileHtml = '<div class="rc-list-empty">' + esc(t('listPickServer')) + '</div>';
     } else if (!profiles.length) {
       var anyForServer = backend.profiles.some(function (p) { return p.sshId === picker.serverId; });
-      profileHtml = '<div class="rc-list-empty">' + (anyForServer ? '没有匹配的上传配置' : '该主机还没有上传配置，请先在 Easy Deploy 面板中创建') + '</div>';
+      profileHtml = '<div class="rc-list-empty">' + esc(anyForServer ? t('listNoProfileMatch') : t('listNoProfilesForHost')) + '</div>';
     } else {
       profileHtml = profiles.map(function (p) {
         var selected = p.id === picker.profileId;
@@ -372,7 +530,7 @@
     pickerBusy = false;
     if (!backend.servers.length) {
       updateErrors();
-      if (!backendError) setMsg(true, '还没有主机：请先在 Easy Deploy 面板中新增主机与上传配置。');
+      if (!backendError) setMsg(true, t('msgNoHosts'));
       return;
     }
     var first = backend.servers[0];
@@ -406,7 +564,7 @@
     if (!profile) return;
     var duplicate = rows.some(function (r) { return r.sshId === profile.sshId && r.profileId === profile.id; });
     if (duplicate) {
-      pickerHint('该部署项已经存在', true);
+      pickerHint(t('hintDuplicate'), true);
       return;
     }
     rows.push({ active: true, sshId: profile.sshId, profileId: profile.id });
@@ -529,15 +687,18 @@
   // ------------------------------------------------------------------
   async function init() {
     if (!RC) {
-      document.body.innerHTML = '<div style="padding:12px;color:#b26a00">此页面只能在 OpenIDEA 的运行/调试配置中使用。</div>';
+      document.body.innerHTML = '<div style="padding:12px;color:#b26a00">' + esc(t('msgPageOnlyInRunConfig')) + '</div>';
       return;
     }
     if (api && typeof api.onMessage === 'function') api.onMessage(onPluginMessage);
+    // Report the machine's timezone (east-positive minutes) so deploy logs can
+    // render "Finished at:" in local time.
+    rpc('tz-offset', { offsetMinutes: -new Date().getTimezoneOffset() }).catch(function () {});
     bindEvents();
     try {
       snap = await RC.get();
     } catch (e) {
-      setMsg(true, '无法读取运行配置：' + errMsg(e));
+      setMsg(true, t('msgReadSnapFailed') + errMsg(e));
       return;
     }
     rows = parseRows(snap && snap.params);

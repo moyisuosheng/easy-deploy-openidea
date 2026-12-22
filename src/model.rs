@@ -345,6 +345,10 @@ pub struct DeployGroup {
     pub parallel: bool,
     /// The group run by the "Deploy Default Group" command.
     pub active: bool,
+    /// Local shell commands run in order on this machine before any upload
+    /// starts (e.g. `mvn clean package`). Failure aborts the deployment.
+    /// Missing in configurations saved by older versions (`default`).
+    pub pre_tasks: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1209,6 +1213,7 @@ mod tests {
             ],
             parallel: true,
             active: true,
+            ..Default::default()
         })
         .unwrap();
         cfg
@@ -1511,6 +1516,18 @@ mod tests {
         assert!(cfg2
             .save_profile(UploadProfile { name: "p".into(), ssh_id: s.id, file: "  ".into(), location: "/x".into(), ..Default::default() })
             .is_err());
+    }
+
+    #[test]
+    fn deploy_group_pre_tasks_default_and_round_trip() {
+        // Older configurations saved before 1.5.4 have no `preTasks` field.
+        let legacy: DeployGroup = serde_json::from_str(r#"{"id":1,"name":"g","entries":[],"parallel":false,"active":false}"#).unwrap();
+        assert!(legacy.pre_tasks.is_empty());
+        let g: DeployGroup = serde_json::from_str(r#"{"id":1,"name":"g","preTasks":["mvn clean package","npm run build"]}"#).unwrap();
+        assert_eq!(g.pre_tasks, vec!["mvn clean package".to_owned(), "npm run build".to_owned()]);
+        let v = serde_json::to_value(&g).unwrap();
+        assert_eq!(v["preTasks"][0], "mvn clean package");
+        assert_eq!(v["preTasks"][1], "npm run build");
     }
 
     #[test]

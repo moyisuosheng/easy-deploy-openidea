@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,59 +9,59 @@
 <body>
 <div id="rc-app">
   <div class="rc-head">
-    <span class="rc-label">Deploy profile:</span>
+    <span class="rc-label" data-i18n="label">Deploy profile:</span>
     <span class="rc-spacer"></span>
-    <button id="rc-add" class="rc-btn icon" type="button" title="添加部署项（选择主机与上传配置）">＋</button>
-    <button id="rc-remove" class="rc-btn icon" type="button" title="移除选中的部署项" disabled>－</button>
+    <button id="rc-add" class="rc-btn icon" type="button" data-i18n-title="addTitle" title="Add a deploy entry (choose host and upload profile)">＋</button>
+    <button id="rc-remove" class="rc-btn icon" type="button" data-i18n-title="removeTitle" title="Remove the selected deploy entry" disabled>－</button>
   </div>
   <div class="rc-table-wrap">
     <table class="rc-table">
       <thead>
         <tr>
-          <th class="col-active">Active</th>
-          <th class="col-server">Server</th>
-          <th class="col-profile">Profile</th>
-          <th class="col-local">Local</th>
-          <th class="col-remote">Remote</th>
-          <th class="col-command">Command</th>
+          <th class="col-active" data-i18n="colActive">Active</th>
+          <th class="col-server" data-i18n="colServer">Server</th>
+          <th class="col-profile" data-i18n="colProfile">Profile</th>
+          <th class="col-local" data-i18n="colLocal">Local</th>
+          <th class="col-remote" data-i18n="colRemote">Remote</th>
+          <th class="col-command" data-i18n="colCommand">Command</th>
           <th class="col-act"></th>
         </tr>
       </thead>
       <tbody id="rc-tbody"></tbody>
     </table>
     <div id="rc-empty" class="rc-empty">
-      <div>没有要显示的部署项</div>
-      <div class="rc-empty-sub">点击上方 ＋ 选择主机与上传配置；按 <b>Run</b> 时先执行 IDE 的 Before launch 任务，再按顺序（或并行）上传并执行前置/后置命令。</div>
+      <div data-i18n="emptyTitle">No deploy entries to show</div>
+      <div class="rc-empty-sub" data-i18n-html="emptySub">Click ＋ above to choose a host and upload profile; when you press <b>Run</b>, the IDE's Before launch tasks run first, then uploads run in order (or in parallel) with their pre/post commands.</div>
     </div>
   </div>
-  <label class="rc-check" title="同时上传所有 Active 的部署项；并发数取 Easy Deploy 设置中的“每个分组的并行上传数”">
-    <input type="checkbox" id="rc-parallel"> Allow parallel upload（并行上传）
+  <label class="rc-check" data-i18n-title="parallelTitle" title="Upload all Active deploy entries at the same time; the concurrency limit comes from &quot;Parallel uploads per group&quot; in the Easy Deploy settings">
+    <input type="checkbox" id="rc-parallel"> <span data-i18n="parallelLabel">Allow parallel upload</span>
   </label>
   <div id="rc-msg" class="rc-msg" style="display:none"></div>
 
   <div id="rc-picker" class="rc-overlay" style="display:none">
-    <div class="rc-dialog" role="dialog" aria-modal="true" aria-label="选择上传配置">
+    <div class="rc-dialog" role="dialog" aria-modal="true" data-i18n-aria="pickerAria" aria-label="Select Upload Profile">
       <div class="rc-dialog-head">
-        <span>Select Upload Profile</span>
-        <button id="rc-picker-close" class="rc-x" type="button" title="关闭">✕</button>
+        <span data-i18n="pickerTitle">Select Upload Profile</span>
+        <button id="rc-picker-close" class="rc-x" type="button" data-i18n-title="pickerClose" title="Close">✕</button>
       </div>
       <div class="rc-dialog-body">
         <div class="rc-col">
-          <div class="rc-col-title">Server</div>
-          <input id="rc-server-search" class="rc-search" type="text" placeholder="搜索主机（IP / 用户名 / 标签）…" autocomplete="off">
+          <div class="rc-col-title" data-i18n="pickerServer">Server</div>
+          <input id="rc-server-search" class="rc-search" type="text" data-i18n-placeholder="searchServer" placeholder="Search hosts (IP / user / tag)…" autocomplete="off">
           <div id="rc-server-list" class="rc-list"></div>
         </div>
         <div class="rc-col">
-          <div class="rc-col-title">Upload profile</div>
-          <input id="rc-profile-search" class="rc-search" type="text" placeholder="搜索上传配置（名称 / 远端目录 / 文件）…" autocomplete="off">
+          <div class="rc-col-title" data-i18n="pickerProfile">Upload profile</div>
+          <input id="rc-profile-search" class="rc-search" type="text" data-i18n-placeholder="searchProfile" placeholder="Search upload profiles (name / remote dir / file)…" autocomplete="off">
           <div id="rc-profile-list" class="rc-list"></div>
         </div>
       </div>
       <div class="rc-dialog-foot">
         <span id="rc-picker-hint" class="rc-hint"></span>
         <span class="rc-spacer"></span>
-        <button id="rc-picker-cancel" class="rc-btn" type="button">取消</button>
-        <button id="rc-picker-ok" class="rc-btn primary" type="button" disabled>确定</button>
+        <button id="rc-picker-cancel" class="rc-btn" type="button" data-i18n="cancel">Cancel</button>
+        <button id="rc-picker-ok" class="rc-btn primary" type="button" data-i18n="ok" disabled>OK</button>
       </div>
     </div>
   </div>

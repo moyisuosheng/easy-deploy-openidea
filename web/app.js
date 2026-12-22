@@ -92,6 +92,7 @@
     seq: 0,
     sftp: {
       hostId: null,
+      connected: false,
       lastRemote: {},
       historyInit: false,
       remoteHistory: [],
@@ -176,6 +177,13 @@
         case 'job': onJobUpdate(msg.job); break;
         case 'job-lines': onJobLines(msg.jobId, msg.targetId, msg.lines || []); break;
         case 'job-done': onJobDone(msg); break;
+        case 'run-configs': {
+          if (S.state) {
+            S.state.runConfigs = msg.runConfigs || [];
+            if (S.tab === 'deploy') renderDeploy();
+          }
+          break;
+        }
         case 'op-log': pushOpLog(msg.line); break;
         default: break;
       }
@@ -533,6 +541,11 @@
     $$('#tabs .tab').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === tab); });
     $$('#main .tab-panel').forEach(function (p) { p.classList.toggle('hidden', p.id !== 'tab-' + tab); });
     renderCurrentTab();
+    // Entering the SFTP tab loads the local pane only (no remote connection
+    // until the user clicks "连接").
+    if (tab === 'sftp' && S.state && S.sftp.local && !S.sftp.local.loaded && !S.sftp.local.loading) {
+      sftpLocalLoad((S.state.ui && S.state.ui.localDir) || S.state.projectRoot || '');
+    }
     if (!silent) persistUi({ tab: tab });
   }
 
@@ -722,7 +735,7 @@
         });
       },
       footer: function (foot, modal) {
-        foot.innerHTML = '<button class="btn" data-act="modal-close">取消</button><button class="btn primary" data-act="he-save">' + (isNew ? '添加主机' : '保存') + '</button>';
+        foot.innerHTML = '<button class="btn" data-act="he-test">测试连接</button><button class="btn" data-act="modal-close">取消</button><button class="btn primary" data-act="he-save">' + (isNew ? '添加主机' : '保存') + '</button>';
         void modal;
       }
     });
@@ -1171,6 +1184,7 @@
         (isDefault ? '<span class="badge tag">默认分组</span>' : '') +
         (g.parallel ? '<span class="badge ok">并行 ×' + (S.state.settings.parallelism || 4) + '</span>' : '<span class="badge">串行</span>') +
         '<span class="badge">' + (g.entries || []).length + ' 个条目</span>' +
+        (g.preTasks && g.preTasks.length ? '<span class="badge" title="部署前在本机执行的命令">启动前 ×' + g.preTasks.length + '</span>' : '') +
       '</div>' + (entriesHtml || '<div class="card-sub">（没有条目）</div>') +
       '<div class="card-actions">' +
         '<button class="btn small primary" data-act="group-run" data-id="' + g.id + '">▶ 部署</button>' +
@@ -1181,22 +1195,51 @@
       '</div></div>';
   }
 
+  // Card for an Easy Deploy run configuration registered by the plugin (via
+  // "存为运行配置" or observed when run in the IDE). The IDE has no API to list
+  // saved run configurations, so this reflects the plugin's own registry.
+  function runConfigCardHtml(rc) {
+    var entriesHtml = (rc.entries || []).map(function (e) {
+      var p = profileById(e.profileId);
+      var h = hostById(e.sshId);
+      return '<div class="card-sub' + (e.active ? '' : ' muted') + '">' + (e.active ? '● ' : '○ ') + esc(p ? p.name : ('上传配置 #' + e.profileId)) +
+        ' → ' + esc(h ? (h.username + '@' + h.ip) : ('主机 #' + e.sshId)) + (e.active ? '' : '（未启用）') + '</div>';
+    }).join('');
+    var idAttr = esc(rc.id || '');
+    var sourceBadge = rc.origin === 'panel'
+      ? '<span class="badge" title="通过分组卡片「存为运行配置」创建，可在 IDE 中打开">由分组创建</span>'
+      : '<span class="badge" title="在 IDE 中运行过，插件按运行配置快照同步">最近运行同步</span>';
+    return '<div class="card">' +
+      '<div class="row wrap gap4"><span class="card-title">' + esc(rc.name) + '</span>' +
+        '<span class="badge tag">Easy Deploy 运行配置</span>' +
+        (rc.parallel ? '<span class="badge ok">并行 ×' + (S.state.settings.parallelism || 4) + '</span>' : '<span class="badge">串行</span>') +
+        '<span class="badge">' + (rc.entries || []).length + ' 个条目</span>' +
+        sourceBadge +
+      '</div>' + (entriesHtml || '<div class="card-sub muted">还没有同步到部署项：在 IDE 中编辑保存并运行一次后会自动同步。</div>') +
+      '<div class="card-actions">' +
+        '<button class="btn small primary" data-act="runconfig-open" data-id="' + idAttr + '" title="' + (rc.id ? '打开 IDE 的「运行/调试配置」并定位到该配置，在左下角点运行（会先执行 Before launch）' : '打开 IDE 的「运行/调试配置」对话框（该记录来自运行快照）') + '">在 IDE 中打开…</button>' +
+        '<button class="btn small danger" data-act="runconfig-forget" data-id="' + idAttr + '" data-name="' + esc(rc.name) + '" title="仅从本列表移除记录，不会删除 IDE 中的运行配置">移除记录</button>' +
+      '</div></div>';
+  }
+
   function renderDeploy() {
     var root = $('#tab-deploy');
     if (!root) return;
-    var cfg = S.state.config;
-    var groups = cfg.deployGroups || [];
-    var html = '<div class="hint-box">部署分组可以一次性把多台主机的上传配置按顺序或并行部署。如果想使用 IDE 自带的“运行/调试配置”（Run/Debug Configurations），可点击右侧“运行配置…”：Easy Deploy 类型的配置支持 Deploy profile 表格、并行上传，以及 Before launch 任务（例如先执行 Maven clean package，再上传并执行重启命令），并可在 Run 控制台查看日志与退出码。</div>';
-    html += '<div class="toolbar"><button class="btn small primary" data-act="group-new">＋ 新建部署分组</button>' +
-      '<button class="btn small" data-act="open-run-configs" title="打开 IDE 的 运行/调试配置 对话框并添加 Easy Deploy 配置">运行配置…</button><span class="spacer"></span>' +
-      '<span class="small muted">主机 ' + (cfg.sshServers || []).length + ' 台 · 上传配置 ' + (cfg.uploadProfiles || []).length + ' 个</span></div>';
-    if (!groups.length) {
-      html += '<div class="empty"><div class="big">🚀</div><div>还没有部署分组</div>' +
-        '<p>创建分组后，选择每台主机上要部署的上传配置，即可一键部署多台服务器。</p>' +
-        '<button class="btn primary" data-act="group-new">＋ 新建部署分组</button></div>';
+    var runConfigs = (S.state && S.state.runConfigs) || [];
+    var html = '<div class="hint-box">部署页只展示 Easy Deploy 运行配置（easy-deploy-run）：它们就是 IDE「运行/调试配置」里的配置，可直接使用 IDE 原生的「启动前（Before launch）」任务（例如运行 Maven 目标 clean package）、并行上传，并把日志与退出码输出到 Run 控制台。插件无法读取 IDE 中全部已保存的运行配置，因此这里显示的是登记过的配置：通过「＋ 新建运行配置」创建，或在 IDE 中运行一次后自动同步。</div>';
+    html += '<div class="toolbar"><button class="btn small primary" data-act="new-runconfig" title="在 IDE 中新建一个空的 Easy Deploy 运行配置并打开编辑对话框">＋ 新建运行配置</button>' +
+      '<button class="btn small" data-act="open-run-configs" title="打开 IDE 的「运行/调试配置」对话框，在左侧选择或新增 Easy Deploy 配置">运行配置…</button><span class="spacer"></span>' +
+      '<span class="small muted">已登记 ' + runConfigs.length + ' 个运行配置</span></div>';
+    if (!runConfigs.length) {
+      html += '<div class="empty"><div class="big">🚀</div><div>还没有 Easy Deploy 运行配置</div>' +
+        '<p>点「＋ 新建运行配置」创建并编辑，或点「运行配置…」在 IDE 的「运行/调试配置」中新增/运行；在 IDE 中运行过一次的配置会自动登记到这里。</p>' +
+        '<button class="btn primary" data-act="new-runconfig">＋ 新建运行配置</button> ' +
+        '<button class="btn" data-act="open-run-configs">运行配置…</button></div>';
     } else {
-      html += groups.map(groupCardHtml).join('');
+      html += '<div class="section-title">运行配置 <span class="muted small">（easy-deploy-run · 已登记 ' + runConfigs.length + ' 个）</span></div>' +
+        runConfigs.map(runConfigCardHtml).join('');
     }
+    html += '<div class="hint small muted mt8">说明：在 IDE 中手动新建且从未运行过的运行配置不会自动出现在这里（SDK 未提供枚举已保存运行配置的接口），在 IDE 里运行一次即可按快照同步；运行配置由 IDE 的「运行/调试配置」编辑与执行，卡片上的「在 IDE 中打开」会定位到该配置。原「部署分组」为旧版配置，仍保存在配置中并可通过 deploy-default 等命令/快捷键使用，但不再在部署页展示。</div>';
     root.innerHTML = html;
   }
 
@@ -1204,8 +1247,9 @@
 
   function openGroupEditor(group) {
     var isNew = !group;
-    var g = group ? JSON.parse(JSON.stringify(group)) : { id: 0, name: '', entries: [], parallel: false, active: false };
+    var g = group ? JSON.parse(JSON.stringify(group)) : { id: 0, name: '', entries: [], parallel: false, active: false, preTasks: [] };
     if (!g.entries) g.entries = [];
+    if (!Array.isArray(g.preTasks)) g.preTasks = [];
     groupDraft = g;
     showOrUpdateModal('group-editor', {
       title: isNew ? '新建部署分组' : ('编辑部署分组 — ' + g.name),
@@ -1249,7 +1293,10 @@
       '<div class="section-title">部署目标 <span class="muted small">(' + g.entries.length + ')</span></div>' +
       (rows || '<div class="hint-box">还没有部署目标。点击下方“添加目标”，为分组选择主机和该主机上的上传配置。</div>') +
       '<button class="btn small mt4" data-act="ge-add">＋ 添加目标</button>' +
-      '<div class="hint small muted mt8">串行部署时，某个目标失败后，其后的目标会标记为“已跳过”；并行部署时各目标互不影响。</div>';
+      '<div class="hint small muted mt8">串行部署时，某个目标失败后，其后的目标会标记为“已跳过”；并行部署时各目标互不影响。</div>' +
+      '<div class="section-title mt8">启动前任务 <span class="muted small">（部署前在本机按顺序执行）</span></div>' +
+      '<textarea id="ge-pre-tasks" rows="3" placeholder="每行一条本机命令，例如：&#10;mvn clean package">' + esc((g.preTasks || []).join('\n')) + '</textarea>' +
+      '<div class="hint small muted mt8">每行一条命令，按顺序在本机执行（Windows 用 PowerShell，其他系统用 sh）；任一命令失败会中止本次部署并跳过全部目标；留空表示没有启动前任务。</div>';
   }
 
   function syncGroupDraft() {
@@ -1261,6 +1308,10 @@
     groupDraft.name = nameEl.value.trim();
     groupDraft.parallel = $('#ge-parallel', body).checked;
     groupDraft.active = $('#ge-active', body).checked;
+    var preEl = $('#ge-pre-tasks', body);
+    if (preEl) {
+      groupDraft.preTasks = preEl.value.split('\n').map(function (s) { return s.trim(); }).filter(function (s) { return !!s; });
+    }
     $$('[data-model="ge-active"]', body).forEach(function (inp) {
       var i = parseInt(inp.getAttribute('data-index'), 10);
       if (groupDraft.entries[i]) groupDraft.entries[i].active = inp.checked;
@@ -1519,10 +1570,22 @@
     return hosts.length ? hosts[0].id : null;
   }
 
+  function sftpEnsureConnected() {
+    if (!S.sftp.connected) { toast('请先点击“连接”按钮连接主机。', 'warn'); return false; }
+    return true;
+  }
+
+  function sftpDisconnect() {
+    S.sftp.connected = false;
+    S.sftp.remote = { path: '', parent: undefined, entries: [], selected: new Set(), loading: false, error: '', loaded: false };
+    renderSftp();
+  }
+
   async function sftpConnect(hostId) {
     hostId = hostId || sftpActiveHostId();
     if (!hostId) return;
     S.sftp.hostId = hostId;
+    S.sftp.connected = true;
     var localInit = S.sftp.local.loaded && !S.sftp.local.isRoots ? S.sftp.local.path : ((S.state.ui && S.state.ui.localDir) || S.state.projectRoot || '');
     var jobs = [sftpRemoteLoad(S.sftp.lastRemote[hostId] !== undefined ? S.sftp.lastRemote[hostId] : '')];
     if (!S.sftp.local.loaded) jobs.push(sftpLocalLoad(localInit));
@@ -1532,7 +1595,7 @@
 
   async function sftpRemoteLoad(path) {
     var hostId = S.sftp.hostId;
-    if (!hostId) return;
+    if (!hostId || !S.sftp.connected) return;
     var r = S.sftp.remote;
     r.loading = true; r.error = '';
     renderSftp();
@@ -1589,6 +1652,13 @@
   function renderSftp() {
     var root = $('#tab-sftp');
     if (!root) return;
+    // Re-rendering replaces the pane list elements; remember their scroll
+    // offsets (and listed path) so a selection refresh does not jump to the top.
+    var prevRemote = $('#sftp-remote-list'), prevLocal = $('#sftp-local-list');
+    var remoteScroll = prevRemote ? [prevRemote.scrollTop, prevRemote.scrollLeft] : null;
+    var localScroll = prevLocal ? [prevLocal.scrollTop, prevLocal.scrollLeft] : null;
+    var remotePathKey = prevRemote ? (prevRemote.getAttribute('data-path') || '') : null;
+    var localPathKey = prevLocal ? (prevLocal.getAttribute('data-path') || '') : null;
     var hosts = S.state.config.sshServers || [];
     var hostId = sftpActiveHostId();
     if (!hosts.length) {
@@ -1603,7 +1673,8 @@
       '<select data-change="sftp-host" class="grow" title="选择主机">' + hosts.map(function (h) {
         return '<option value="' + h.id + '"' + (h.id === S.sftp.hostId ? ' selected' : '') + '>' + esc(h.username + '@' + h.ip + ':' + h.port + ' [' + (h.tag || 'Default') + ']' + (h.description ? ' — ' + h.description : '')) + '</option>';
       }).join('') + '</select>' +
-      '<button class="btn small primary" data-act="sftp-connect">连接 / 刷新</button>' +
+      '<button class="btn small' + (S.sftp.connected ? '' : ' primary') + '" data-act="sftp-connect">' + (S.sftp.connected ? '断开' : '连接') + '</button>' +
+      '<button class="btn small" data-act="sftp-refresh"' + (S.sftp.connected ? '' : ' disabled') + ' title="刷新当前远端目录">⟳ 刷新</button>' +
     '</div>';
 
     html += '<datalist id="sftp-remote-history">' + S.sftp.remoteHistory.map(function (p) { return '<option value="' + esc(p) + '"></option>'; }).join('') + '</datalist>' +
@@ -1623,10 +1694,11 @@
         '<button class="btn tiny danger" data-act="sftp-delete">删除</button>' +
         '<button class="btn tiny" data-act="sftp-chmod" title="修改权限（如 755）">权限</button>' +
         '<button class="btn tiny" data-act="sftp-terminal" title="在远端当前目录打开终端">终端</button>' +
-      '</div><div class="pane-list" id="sftp-remote-list">';
-    if (r.loading) html += '<div class="pane-msg"><span class="spinner"></span> 正在读取远程目录…</div>';
+      '</div><div class="pane-list" id="sftp-remote-list" data-path="' + esc(r.path || '') + '">';
+    if (!S.sftp.connected) html += '<div class="pane-msg">未连接：点击上方“连接”按钮读取远端目录。</div>';
+    else if (r.loading) html += '<div class="pane-msg"><span class="spinner"></span> 正在读取远程目录…</div>';
     else if (r.error) html += '<div class="pane-msg err">' + esc(r.error) + '</div>';
-    else if (!r.loaded) html += '<div class="pane-msg">点击“连接 / 刷新”读取远程目录。</div>';
+    else if (!r.loaded) html += '<div class="pane-msg">点击“连接”读取远程目录。</div>';
     else if (!r.entries.length) html += '<div class="pane-msg">空目录</div>';
     else html += r.entries.map(function (e) { return sftpEntryRowHtml(e, 'remote'); }).join('');
     html += '</div></div>';
@@ -1642,7 +1714,7 @@
         '<button class="btn tiny" data-act="sftp-local-project" title="跳转到当前项目根目录">项目根目录</button>' +
         '<button class="btn tiny" data-act="sftp-local-drives" title="显示磁盘根目录">磁盘根</button>' +
         '<span class="spacer"></span><span class="small muted" title="按住 Ctrl 点击可多选">Ctrl+点击 多选</span>' +
-      '</div><div class="pane-list" id="sftp-local-list">';
+      '</div><div class="pane-list" id="sftp-local-list" data-path="' + esc(l.isRoots ? ':roots' : (l.path || '')) + '">';
     if (l.loading) html += '<div class="pane-msg"><span class="spinner"></span> 正在读取本地目录…</div>';
     else if (l.error) html += '<div class="pane-msg err">' + esc(l.error) + '</div><div class="pane-msg"><button class="btn tiny" data-act="sftp-local-drives">查看磁盘根目录</button> <button class="btn tiny" data-act="sftp-local-project">打开项目根目录</button></div>';
     else if (l.isRoots) html += l.roots.map(function (rt) {
@@ -1656,6 +1728,15 @@
     html += '<div class="small muted">提示：单击选择，Ctrl+点击多选；“↑ 上传所选”把本地选中项上传到当前远端目录；“↓ 下载所选”把远端选中项下载到当前本地目录。' +
       (host ? ' 当前主机：' + esc(hostTitle(host)) : '') + '</div>';
     root.innerHTML = html;
+    var nextRemote = $('#sftp-remote-list'), nextLocal = $('#sftp-local-list');
+    if (nextRemote && remoteScroll && remotePathKey === (nextRemote.getAttribute('data-path') || '')) {
+      nextRemote.scrollTop = remoteScroll[0];
+      nextRemote.scrollLeft = remoteScroll[1];
+    }
+    if (nextLocal && localScroll && localPathKey === (nextLocal.getAttribute('data-path') || '')) {
+      nextLocal.scrollTop = localScroll[0];
+      nextLocal.scrollLeft = localScroll[1];
+    }
   }
 
   function sftpSelectedEntries(pane) {
@@ -1666,6 +1747,7 @@
   async function sftpDoUpload() {
     var hostId = S.sftp.hostId;
     if (!hostId) return;
+    if (!sftpEnsureConnected()) return;
     var picked = sftpSelectedEntries('local');
     if (!picked.length) { toast('请先在本地窗格选择要上传的文件或目录（Ctrl+点击可多选）。', 'warn'); return; }
     try {
@@ -1679,6 +1761,7 @@
   async function sftpDoDownload() {
     var hostId = S.sftp.hostId;
     if (!hostId) return;
+    if (!sftpEnsureConnected()) return;
     var picked = sftpSelectedEntries('remote');
     if (!picked.length) { toast('请先在远端窗格选择要下载的文件或目录。', 'warn'); return; }
     if (S.sftp.local.isRoots || !S.sftp.local.path) { toast('请先在本地窗格选择保存目录。', 'warn'); return; }
@@ -1732,7 +1815,7 @@
     // Step 1: tool pack
     html += '<div class="step-card mb8"><div class="row wrap"><span class="step-no">1</span><b>Arthas 工具包</b>' +
       (env ? (env.arthasReady ? '<span class="badge ok">远端已就绪</span>' : '<span class="badge warn">远端未初始化</span>') : '<span class="badge">尚未检查</span>') +
-      '<span class="spacer"></span><span class="small muted">本地：' + (hasTool ? (tool.toolArchive ? esc(tool.toolArchive) : ('已下载 ' + (tool.toolParts || []).length + ' 个分片')) : '未准备') + '</span></div>' +
+      '<span class="spacer"></span><span class="small muted">本地：' + (hasTool ? (tool.toolArchive ? esc(tool.toolArchive) : ('已缓存（约 17 MB，' + (tool.toolParts || []).length + ' 个临时分片，上传时自动合并）')) : '未准备') + '</span></div>' +
       '<div class="row wrap mt8">' +
         '<button class="btn small" data-act="hot-download"' + (busy ? ' disabled' : '') + ' title="从 arthas.aliyun.com 镜像下载约 17 MB 的 arthas-packaging zip">① 下载 Arthas 工具包（~17MB）</button>' +
         '<button class="btn small" data-act="hot-pick-archive"' + (busy ? ' disabled' : '') + ' title="选择本地的 arthas-packaging-*.zip 或 .tar.gz">② 选择本地压缩包…</button>' +
@@ -2060,12 +2143,15 @@
   var ACTIONS = {
     // toolbar / tabs
     'tab': function (el) {
-      setTab(el.getAttribute('data-tab'));
-      if (S.tab === 'sftp' && S.sftp.hostId && !S.sftp.remote.loaded && !S.sftp.remote.loading) sftpConnect(S.sftp.hostId);
+      var which = el.getAttribute('data-tab');
+      setTab(which);
+      // The run-configuration registry can change while the IDE runs a
+      // configuration outside the panel; refresh it when opening the tab.
+      if (which === 'deploy') rpc('ready').then(function (st) { applyState(st); }).catch(function () {});
     },
     'refresh': async function () {
       try { applyState(await rpc('ready')); } catch (e) { showError(e); }
-      if (S.tab === 'sftp' && S.sftp.hostId) sftpConnect(S.sftp.hostId);
+      if (S.tab === 'sftp' && S.sftp.connected) sftpRemoteLoad(S.sftp.remote.path || '');
       toast('已刷新', 'success');
     },
     'settings': function () { rpc('open-settings', {}).catch(showError); },
@@ -2105,6 +2191,43 @@
       } catch (e) { showError(e); }
     },
     'he-save': function () { saveHostEditor(); },
+    'he-test': async function () {
+      var body = topModal() && topModal().body;
+      if (!body) return;
+      var ip = ($('#he-ip', body) ? $('#he-ip', body).value : '').trim();
+      var username = ($('#he-user', body) ? $('#he-user', body).value : '').trim();
+      var port = parseInt($('#he-port', body) ? $('#he-port', body).value : '', 10);
+      var authRadio = body.querySelector('input[name="he-auth"]:checked');
+      var authType = authRadio && authRadio.value === '2' ? 2 : 1;
+      var key = $('#he-key', body) ? $('#he-key', body).value.trim() : '';
+      var proxyVal = $('#he-proxy', body) ? $('#he-proxy', body).value : '';
+      if (!ip) { toast('请填写主机地址（IP 或域名）。', 'warn'); return; }
+      if (!username) { toast('请填写用户名。', 'warn'); return; }
+      if (!port || port < 1 || port > 65535) { toast('端口必须在 1–65535 之间。', 'warn'); return; }
+      if (authType === 2 && !key) { toast('私钥认证需要填写私钥文件路径（或改用密码 / ssh-agent）。', 'warn'); return; }
+      var server = {
+        id: currentEditingHost ? currentEditingHost.id : 0,
+        uid: currentEditingHost ? currentEditingHost.uid : '',
+        ip: ip, port: port, username: username,
+        tag: ($('#he-tag', body) ? $('#he-tag', body).value.trim() : '') || 'Default',
+        description: $('#he-desc', body) ? $('#he-desc', body).value.trim() : '',
+        proxy: proxyVal ? parseInt(proxyVal, 10) : null,
+        authType: authType,
+        pemPrivateKey: key,
+        successCommandExitCode: 0
+      };
+      var pwEl = $('#he-password', body);
+      var ppEl = $('#he-passphrase', body);
+      var payload = { server: server };
+      if (pwEl && pwEl.value) payload.password = pwEl.value;
+      if (ppEl && ppEl.value) payload.passphrase = ppEl.value;
+      toast('正在测试连接…');
+      try {
+        var res = await rpc('test-connection', payload, 60000);
+        if (res.ok) toast('连接成功（' + res.latencyMs + ' ms）', 'success');
+        else toast('连接失败：' + (res.message || '未知错误'), 'error', 6000);
+      } catch (e) { showError(e); }
+    },
     'host-clear-secret': async function (el) {
       var id = parseInt(el.getAttribute('data-id'), 10);
       try {
@@ -2151,10 +2274,10 @@
       var id = parseInt(el.getAttribute('data-id'), 10);
       if (topModal()) topModal().close();
       S.sftp.hostId = id;
-      S.sftp.remote.loaded = false;
+      S.sftp.connected = false;
+      S.sftp.remote = { path: '', parent: undefined, entries: [], selected: new Set(), loading: false, error: '', loaded: false };
       persistUi({ selectedHost: id, tab: 'sftp' });
       setTab('sftp', true);
-      sftpConnect(id);
     },
     'hot-open-host': function (el) {
       var id = parseInt(el.getAttribute('data-id'), 10);
@@ -2303,6 +2426,30 @@
         toast('已创建运行配置，可在 Before launch 中添加 Maven 等前置任务', 'success');
       }).catch(showError);
     },
+    'runconfig-open': function (el) {
+      var cid = el.getAttribute('data-id') || '';
+      rpc('open-run-configs', cid ? { configId: cid } : {}, 8000).catch(function (e) { showError(e); });
+    },
+    'new-runconfig': async function () {
+      var name = await promptModal('新建运行配置', '配置名称', '新部署配置', { hint: '将在 IDE 中创建一个空的 Easy Deploy 运行配置并打开编辑；添加部署项后在该配置里点运行即可（Before launch 会先执行）。' });
+      if (name === null || name === undefined) return;
+      name = String(name).trim();
+      if (!name) { toast('请填写配置名称。', 'warn'); return; }
+      try {
+        await mutate('new-runconfig', { name: name }, 8000);
+        toast('已创建运行配置并在 IDE 中打开；保存并运行后部署项会同步到列表', 'success');
+      } catch (e) { showError(e); }
+    },
+    'runconfig-forget': async function (el) {
+      var id = el.getAttribute('data-id') || '';
+      var name = el.getAttribute('data-name') || '';
+      var ok = await confirmModal('移除运行配置记录', '仅从部署页列表移除这条记录，不会删除 IDE 中的运行配置。继续吗？', '移除', true);
+      if (!ok) return;
+      try {
+        await mutate('runconfig-forget', { id: id, name: name });
+        toast('已移除记录', 'success');
+      } catch (e) { showError(e); }
+    },
     'group-edit': function (el) {
       var g = groupById(parseInt(el.getAttribute('data-id'), 10));
       if (g) openGroupEditor(g);
@@ -2367,17 +2514,29 @@
     },
 
     // sftp
-    'sftp-connect': function () { sftpConnect(sftpActiveHostId()); },
+    'sftp-connect': function () {
+      if (S.sftp.connected) { sftpDisconnect(); return; }
+      sftpConnect(sftpActiveHostId());
+    },
+    'sftp-refresh': function () {
+      if (!sftpEnsureConnected()) return;
+      sftpRemoteLoad(S.sftp.remote.path || '');
+    },
     'sftp-remote-go': function () {
+      if (!sftpEnsureConnected()) return;
       var v = $('#sftp-remote-path') ? $('#sftp-remote-path').value.trim() : '';
       sftpRemoteLoad(v);
     },
     'sftp-remote-up': function () {
+      if (!sftpEnsureConnected()) return;
       var p = S.sftp.remote.parent;
       if (p === null || p === undefined) return;
       sftpRemoteLoad(p);
     },
-    'sftp-remote-refresh': function () { sftpRemoteLoad(S.sftp.remote.path); },
+    'sftp-remote-refresh': function () {
+      if (!sftpEnsureConnected()) return;
+      sftpRemoteLoad(S.sftp.remote.path);
+    },
     'sftp-local-go': function () {
       var v = $('#sftp-local-path') ? $('#sftp-local-path').value.trim() : '';
       sftpLocalLoad(v);
@@ -2404,6 +2563,14 @@
     'sftp-row': function (el, e) {
       var pane = el.getAttribute('data-pane');
       var path = el.getAttribute('data-path');
+      var isDir = el.getAttribute('data-dir') === '1';
+      // Single click on a directory enters it; Ctrl/Cmd+click still selects it.
+      if (isDir && !(e.ctrlKey || e.metaKey)) {
+        S.sftp.lastNavTs = Date.now();
+        if (pane === 'remote') { if (!sftpEnsureConnected()) return; sftpRemoteLoad(path); }
+        else sftpLocalLoad(path);
+        return;
+      }
       var st = pane === 'remote' ? S.sftp.remote : S.sftp.local;
       if (e.ctrlKey || e.metaKey) {
         if (st.selected.has(path)) st.selected.delete(path); else st.selected.add(path);
@@ -2417,6 +2584,7 @@
     'sftp-mkdir': async function () {
       var hostId = S.sftp.hostId;
       if (!hostId) return;
+      if (!sftpEnsureConnected()) return;
       var name = await promptModal('新建文件夹', '在当前远程目录 ' + (S.sftp.remote.path || '~') + ' 下创建：', '', {
         okLabel: '创建', validate: function (v) { if (!v.trim()) return '请输入文件夹名称。'; if (/[\\/]/.test(v)) return '名称中不能包含斜杠。'; return ''; }
       });
@@ -2429,6 +2597,7 @@
     },
     'sftp-rename': async function () {
       var hostId = S.sftp.hostId;
+      if (!sftpEnsureConnected()) return;
       var picked = sftpSelectedEntries('remote');
       if (picked.length !== 1) { toast('请先在远端窗格选择要重命名的单个条目。', 'warn'); return; }
       var e = picked[0];
@@ -2444,6 +2613,7 @@
     },
     'sftp-delete': async function () {
       var hostId = S.sftp.hostId;
+      if (!sftpEnsureConnected()) return;
       var picked = sftpSelectedEntries('remote');
       if (!picked.length) { toast('请先在远端窗格选择要删除的条目。', 'warn'); return; }
       var ok = true;
@@ -2459,6 +2629,7 @@
     },
     'sftp-chmod': async function () {
       var hostId = S.sftp.hostId;
+      if (!sftpEnsureConnected()) return;
       var picked = sftpSelectedEntries('remote');
       if (picked.length !== 1) { toast('请先在远端窗格选择要修改权限的单个条目。', 'warn'); return; }
       var e = picked[0];
@@ -2475,6 +2646,7 @@
     'sftp-terminal': async function () {
       var hostId = S.sftp.hostId;
       if (!hostId) return;
+      if (!sftpEnsureConnected()) return;
       try {
         await withAuth(function () { return rpc('terminal', { hostId: hostId, dir: S.sftp.remote.path || undefined }); });
         toast('终端已打开', 'success');
@@ -2566,9 +2738,10 @@
     'sftp-host': function (el) {
       var id = parseInt(el.value, 10);
       S.sftp.hostId = id;
+      S.sftp.connected = false;
       S.sftp.remote = { path: '', parent: undefined, entries: [], selected: new Set(), loading: false, error: '', loaded: false };
       persistUi({ selectedHost: id });
-      sftpConnect(id);
+      renderSftp();
     },
     'hot-host': function (el) {
       var id = parseInt(el.value, 10);
@@ -2635,11 +2808,12 @@
       var pane = el.getAttribute('data-pane');
       var path = el.getAttribute('data-path');
       var isDir = el.getAttribute('data-dir') === '1';
-      if (pane === 'remote') {
-        if (isDir) sftpRemoteLoad(path);
-        else { S.sftp.remote.selected = new Set([path]); renderSftp(); sftpDoDownload(); }
-      } else if (isDir) {
-        sftpLocalLoad(path);
+      // Directories are entered on single click (see 'sftp-row' action); a
+      // double click on a file still selects and downloads it. Ignore clicks
+      // landing right after a directory navigation (the row under the pointer
+      // then belongs to the newly loaded directory).
+      if (!isDir && pane === 'remote' && Date.now() - (S.sftp.lastNavTs || 0) > 700) {
+        S.sftp.remote.selected = new Set([path]); renderSftp(); sftpDoDownload();
       }
       return;
     }
@@ -2686,6 +2860,9 @@
     }
   });
 
+  // Disable the webview's default right-click menu everywhere in the panel.
+  document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
   // Enter key in path inputs
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Enter') return;
@@ -2702,18 +2879,26 @@
   // Boot
   // ---------------------------------------------------------------------
 
+  // Report the machine's timezone (east-positive minutes) so the engine can
+  // render "Finished at:" in local time (WASI has no timezone database).
+  function reportTimezone() {
+    try {
+      rpc('tz-offset', { offsetMinutes: -new Date().getTimezoneOffset() }).catch(function () {});
+    } catch (e) {}
+  }
+
   async function boot() {
     // Initial render placeholders
     if (!HAS_API) {
       $('#tab-hosts').innerHTML = '<div class="hint-box err">未检测到 window.openidea 桥接接口：请在 OpenIDEA 的 Easy Deploy 面板中打开此页面。</div>';
       return;
     }
+    reportTimezone();
     try {
       var st = await rpc('ready');
       S.tab = (st.ui && st.ui.tab) || 'hosts';
       applyState(st);
       setTab(S.tab, true);
-      if (S.tab === 'sftp' && S.sftp.hostId) sftpConnect(S.sftp.hostId);
       handlePending(st.ui && st.ui.pending);
     } catch (e) {
       showError(e);
