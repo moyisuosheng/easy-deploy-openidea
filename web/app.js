@@ -1725,7 +1725,7 @@
     else html += l.entries.map(function (e) { return sftpEntryRowHtml(e, 'local'); }).join('');
     html += '</div></div>';
 
-    html += '<div class="small muted">提示：单击选择，Ctrl+点击多选；“↑ 上传所选”把本地选中项上传到当前远端目录；“↓ 下载所选”把远端选中项下载到当前本地目录。' +
+    html += '<div class="small muted">提示：单击选中，Ctrl+点击多选，双击目录进入（双击远端文件下载）；“↑ 上传所选”把本地选中项上传到当前远端目录；“↓ 下载所选”把远端选中项下载到当前本地目录。' +
       (host ? ' 当前主机：' + esc(hostTitle(host)) : '') + '</div>';
     root.innerHTML = html;
     var nextRemote = $('#sftp-remote-list'), nextLocal = $('#sftp-local-list');
@@ -2564,11 +2564,24 @@
       var pane = el.getAttribute('data-pane');
       var path = el.getAttribute('data-path');
       var isDir = el.getAttribute('data-dir') === '1';
-      // Single click on a directory enters it; Ctrl/Cmd+click still selects it.
-      if (isDir && !(e.ctrlKey || e.metaKey)) {
-        S.sftp.lastNavTs = Date.now();
-        if (pane === 'remote') { if (!sftpEnsureConnected()) return; sftpRemoteLoad(path); }
-        else sftpLocalLoad(path);
+      var now = Date.now();
+      // The list is re-rendered after each click, so a native dblclick may be
+      // lost when the first clicked element is replaced. Track the last click
+      // ourselves: a second plain click on the same row within 500 ms enters a
+      // directory (or downloads a remote file); a single click only selects.
+      var prev = S.sftp.lastRowClick;
+      var doubleClick = prev && prev.pane === pane && prev.path === path && now - prev.ts <= 500 &&
+        !(e.ctrlKey || e.metaKey) && !prev.ctrl;
+      S.sftp.lastRowClick = { pane: pane, path: path, ts: now, ctrl: !!(e.ctrlKey || e.metaKey) };
+      if (doubleClick) {
+        S.sftp.lastRowClick = null;
+        S.sftp.lastNavTs = now;
+        if (isDir) {
+          if (pane === 'remote') { if (!sftpEnsureConnected()) return; sftpRemoteLoad(path); }
+          else sftpLocalLoad(path);
+        } else if (pane === 'remote') {
+          S.sftp.remote.selected = new Set([path]); renderSftp(); sftpDoDownload();
+        }
         return;
       }
       var st = pane === 'remote' ? S.sftp.remote : S.sftp.local;
@@ -2805,16 +2818,8 @@
     if (!el) return;
     var act = el.getAttribute('data-act');
     if (act === 'sftp-row') {
-      var pane = el.getAttribute('data-pane');
-      var path = el.getAttribute('data-path');
-      var isDir = el.getAttribute('data-dir') === '1';
-      // Directories are entered on single click (see 'sftp-row' action); a
-      // double click on a file still selects and downloads it. Ignore clicks
-      // landing right after a directory navigation (the row under the pointer
-      // then belongs to the newly loaded directory).
-      if (!isDir && pane === 'remote' && Date.now() - (S.sftp.lastNavTs || 0) > 700) {
-        S.sftp.remote.selected = new Set([path]); renderSftp(); sftpDoDownload();
-      }
+      // SFTP rows handle double clicks in their click action (see 'sftp-row')
+      // because the list re-renders between the two clicks.
       return;
     }
     if (el.getAttribute('data-dbl') === 'host' || act === 'select-host') {
