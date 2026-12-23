@@ -35,6 +35,9 @@ pub struct Settings {
     pub sftp_show_hidden: bool,
     pub confirm_before_delete: bool,
     pub connect_timeout: u32,
+    /// Default timezone for timestamps in logs: `auto` (follow the machine /
+    /// IDE timezone) or a fixed offset such as `UTC`, `UTC+08:00`, `UTC-05:00`.
+    pub timezone: String,
 }
 
 impl Default for Settings {
@@ -54,6 +57,7 @@ impl Default for Settings {
             sftp_show_hidden: true,
             confirm_before_delete: true,
             connect_timeout: 10,
+            timezone: "auto".into(),
         }
     }
 }
@@ -116,6 +120,15 @@ impl Settings {
         if let Some(v) = host::setting_bool("confirmBeforeDelete") {
             self.confirm_before_delete = v;
         }
+        if let Some(v) = host::setting_string("timezone") {
+            self.timezone = v;
+        }
+    }
+
+    /// Fixed timezone offset (minutes east of UTC) from the `timezone`
+    /// setting; `None` means "auto" (follow the machine / IDE timezone).
+    pub fn timezone_offset(&self) -> Option<i32> {
+        parse_timezone(&self.timezone)
     }
 
     pub fn clamp(&mut self) {
@@ -147,6 +160,48 @@ impl Settings {
             askpass,
         }
     }
+}
+
+/// Parses the `timezone` setting: `auto` / empty / `local` → `None` (follow
+/// the machine timezone reported by the panel), `UTC` / `Z` → `Some(0)`, and
+/// fixed offsets such as `UTC+08:00`, `UTC-05:00`, `+08:00`, `-5`, `+5:30`
+/// → minutes east of UTC. Unrecognised values fall back to auto.
+pub fn parse_timezone(value: &str) -> Option<i32> {
+    let t = value.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("auto") || t.eq_ignore_ascii_case("local") || t.eq_ignore_ascii_case("system") {
+        return None;
+    }
+    if t.eq_ignore_ascii_case("utc") || t.eq_ignore_ascii_case("gmt") || t.eq_ignore_ascii_case("z") {
+        return Some(0);
+    }
+    let prefix = t.get(..3).unwrap_or("");
+    let rest = if prefix.eq_ignore_ascii_case("utc") || prefix.eq_ignore_ascii_case("gmt") {
+        &t[3..]
+    } else {
+        t
+    }
+    .trim();
+    let (sign, body) = match rest.chars().next() {
+        Some('+') => (1, &rest[1..]),
+        Some('-') => (-1, &rest[1..]),
+        _ => return None,
+    };
+    let body = body.trim();
+    let (h, m) = match body.split_once(':') {
+        Some((h, m)) => (h.trim(), m.trim()),
+        None => (body, "0"),
+    };
+    let hours: i32 = h.parse().ok()?;
+    let mins: i32 = m.parse().ok()?;
+    if hours < 0 || mins < 0 || mins > 59 {
+        return None;
+    }
+    let total = hours * 60 + mins;
+    // Real-world range UTC-12:00 .. UTC+14:00.
+    if total > 14 * 60 || (sign < 0 && total > 12 * 60) {
+        return None;
+    }
+    Some(sign * total)
 }
 
 pub fn load_config() -> Config {
@@ -287,6 +342,10 @@ pub struct UiPrefs {
     pub remote_history: Vec<String>,
     /// Recent local directories visited in the SFTP pane (newest first).
     pub local_history: Vec<String>,
+    /// SFTP remote/local split ratio (0..1, remote share); absent = 50/50 auto.
+    pub sftp_split_ratio: Option<f64>,
+    /// Height (px) of the bottom task console when manually resized; absent = default.
+    pub console_height: Option<u32>,
 }
 
 pub fn load_ui() -> UiPrefs {
@@ -355,6 +414,30 @@ mod tests {
         assert_eq!(s.double_click_action, "sftp");
         assert_eq!(s.host_key_policy, "accept-new");
         assert_eq!(s.export_options(), ExportOptions { command: true, upload_profile: true, server_tags: true });
+        assert_eq!(s.timezone, "auto");
+        assert_eq!(s.timezone_offset(), None);
+    }
+
+    #[test]
+    fn timezone_setting_parses_auto_utc_and_offsets() {
+        assert_eq!(parse_timezone("auto"), None);
+        assert_eq!(parse_timezone(""), None);
+        assert_eq!(parse_timezone("UTC"), Some(0));
+        assert_eq!(parse_timezone("utc"), Some(0));
+        assert_eq!(parse_timezone("UTC+08:00"), Some(480));
+        assert_eq!(parse_timezone("UTC-05:00"), Some(-300));
+        assert_eq!(parse_timezone("UTC+5:30"), Some(330));
+        assert_eq!(parse_timezone("+08:00"), Some(480));
+        assert_eq!(parse_timezone("-5"), Some(-300));
+        assert_eq!(parse_timezone("UTC+14:00"), Some(840));
+        assert_eq!(parse_timezone("UTC-12:00"), Some(-720));
+        // Out of range or garbage values fall back to auto.
+        assert_eq!(parse_timezone("UTC+15:00"), None);
+        assert_eq!(parse_timezone("UTC-13:00"), None);
+        assert_eq!(parse_timezone("Mars/Olympus"), None);
+        let mut s = Settings::default();
+        s.timezone = "UTC+08:00".into();
+        assert_eq!(s.timezone_offset(), Some(480));
     }
 
     #[test]

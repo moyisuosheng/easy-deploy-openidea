@@ -68,5 +68,10 @@
   "Deploy selected hosts and upload profiles, after optional before-launch tasks such as Maven goals.": "在可选的 Before launch 任务（例如 Maven 清理打包）之后，把选中的上传配置部署到对应主机并执行前置/后置命令。",
   "Allow parallel upload": "允许并行上传",
   "Deploy profile": "部署项",
-  "Run Configuration": "运行配置"
+  "Run Configuration": "运行配置",
+  "Default timezone": "默认时区",
+  "Timezone used for timestamps printed in logs (such as 'Finished at' and operation log entries). 'Auto' follows the machine/IDE local timezone; choose a fixed offset to always print that timezone.": "日志中时间戳（如 Finished at 与操作日志）使用的时区。“自动”跟随本机 / IDE 的本地时区；选择固定偏移则始终按该时区输出。",
+  "Auto (system time)": "自动（跟随系统时区）",
+  "Follow the machine's local timezone reported by the panel.": "跟随面板上报的本机本地时区。",
+  "Fixed UTC offset; offsets such as UTC+08:00 always print that timezone.": "固定 UTC 偏移；例如 UTC+08:00 始终按该时区输出。"
 }

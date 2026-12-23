@@ -22,18 +22,36 @@
 
   function nowSec() { return Math.floor(Date.now() / 1000); }
 
+  // Timestamps follow the plugin's default timezone setting: the backend
+  // resolves it (manual setting overrides the machine timezone) and reports
+  // the effective offset in minutes east of UTC, or null when unknown.
+  function effectiveTzOffset() {
+    var off = S.state && S.state.effectiveTzOffset;
+    return (typeof off === 'number' && isFinite(off)) ? off : null;
+  }
+
+  function timeParts(ts) {
+    var off = effectiveTzOffset();
+    if (off === null) {
+      var d = new Date(ts * 1000);
+      return [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
+    }
+    var u = new Date((ts + off * 60) * 1000);
+    return [u.getUTCFullYear(), u.getUTCMonth() + 1, u.getUTCDate(), u.getUTCHours(), u.getUTCMinutes(), u.getUTCSeconds()];
+  }
+
   function fmtTime(ts) {
     if (!ts) return '';
-    var d = new Date(ts * 1000);
-    function p(n) { return n < 10 ? '0' + n : '' + n; }
-    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+    var p = timeParts(ts);
+    function z(n) { return n < 10 ? '0' + n : '' + n; }
+    return z(p[3]) + ':' + z(p[4]) + ':' + z(p[5]);
   }
 
   function fmtDateTime(ts) {
     if (!ts) return '—';
-    var d = new Date(ts * 1000);
-    function p(n) { return n < 10 ? '0' + n : '' + n; }
-    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+    var p = timeParts(ts);
+    function z(n) { return n < 10 ? '0' + n : '' + n; }
+    return p[0] + '-' + z(p[1]) + '-' + z(p[2]) + ' ' + z(p[3]) + ':' + z(p[4]) + ':' + z(p[5]);
   }
 
   function fmtSize(n) {
@@ -97,8 +115,16 @@
       historyInit: false,
       remoteHistory: [],
       localHistory: [],
-      remote: { path: '', parent: undefined, entries: [], selected: new Set(), loading: false, error: '', loaded: false },
-      local: { path: '', parent: undefined, entries: [], roots: [], selected: new Set(), loading: false, error: '', loaded: false, isRoots: false }
+      // Remote pane's share of the SFTP split (0..1); null = default 50/50.
+      // Set by dragging or using the keyboard on the single divider between the
+      // panes, cleared by double-clicking it, persisted as sftpSplitRatio.
+      splitInit: false,
+      splitRatio: null,
+      // Manual height (px) of the bottom task console; null = default.
+      consoleInit: false,
+      consoleH: null,
+      remote: { path: '', parent: undefined, entries: [], selected: new Set(), loading: false, error: '', loaded: false, expanded: new Set(), children: {}, index: {} },
+      local: { path: '', parent: undefined, entries: [], roots: [], selected: new Set(), loading: false, error: '', loaded: false, isRoots: false, expanded: new Set(), children: {}, index: {} }
     },
     hot: { hostId: null, env: null, loading: false, busy: '', selectedPid: null, selectedPort: null, classes: [], classesFor: '', selectedClass: null, log: [] },
     hostFilter: { tag: '', search: '' },
@@ -185,6 +211,16 @@
           break;
         }
         case 'op-log': pushOpLog(msg.line); break;
+        case 'settings-changed': {
+          if (S.state) {
+            if (msg.settings) S.state.settings = msg.settings;
+            if ('effectiveTzOffset' in msg) S.state.effectiveTzOffset = msg.effectiveTzOffset;
+            renderConsole();
+            if (S.tab === 'sftp') renderSftp();
+            else if (S.tab === 'deploy') renderDeploy();
+          }
+          break;
+        }
         default: break;
       }
     });
@@ -484,6 +520,16 @@
       S.sftp.historyInit = true;
       S.sftp.remoteHistory = Array.isArray(st.ui && st.ui.remoteHistory) ? st.ui.remoteHistory.slice() : [];
       S.sftp.localHistory = Array.isArray(st.ui && st.ui.localHistory) ? st.ui.localHistory.slice() : [];
+    }
+    if (!S.sftp.splitInit && st.ui) {
+      S.sftp.splitInit = true;
+      var sr = st.ui.sftpSplitRatio;
+      S.sftp.splitRatio = (typeof sr === 'number' && isFinite(sr)) ? Math.max(0.15, Math.min(0.85, sr)) : null;
+    }
+    if (!S.sftp.consoleInit && st.ui) {
+      S.sftp.consoleInit = true;
+      var ch = st.ui.consoleHeight;
+      S.sftp.consoleH = (typeof ch === 'number' && isFinite(ch) && ch > 0) ? consoleClampHeight(ch) : null;
     }
     if (Array.isArray(st.jobs)) {
       st.jobs.forEach(function (j) {
@@ -1439,10 +1485,44 @@
     } catch (e) { /* job may have been evicted */ }
   }
 
+  var CONSOLE_MIN_H = 120;
+
+  function consoleMaxHeight() {
+    return Math.max(CONSOLE_MIN_H + 80, Math.min(window.innerHeight - 200, 900));
+  }
+
+  function consoleClampHeight(h) {
+    var n = Math.round(Number(h));
+    if (!isFinite(n)) return null;
+    return Math.max(CONSOLE_MIN_H, Math.min(consoleMaxHeight(), n));
+  }
+
+  // Applies the manual task-console height (null = content-driven default).
+  function applyConsoleHeight() {
+    var el = $('#console');
+    if (!el) return;
+    if (S.sftp.consoleH == null) {
+      el.classList.remove('manual');
+      el.style.height = '';
+    } else {
+      var h = consoleClampHeight(S.sftp.consoleH);
+      S.sftp.consoleH = h;
+      el.classList.add('manual');
+      el.style.height = h + 'px';
+    }
+    var rz = $('#console-resizer');
+    if (rz) {
+      rz.setAttribute('aria-valuemin', String(CONSOLE_MIN_H));
+      rz.setAttribute('aria-valuemax', String(consoleMaxHeight()));
+      rz.setAttribute('aria-valuenow', String(Math.round(el.getBoundingClientRect().height)));
+    }
+  }
+
   function renderConsole() {
     var consoleEl = $('#console');
     if (!consoleEl) return;
     consoleEl.classList.toggle('collapsed', !!S.consoleCollapsed);
+    applyConsoleHeight();
     var toggle = $('#console-toggle');
     if (toggle) toggle.textContent = (S.consoleCollapsed ? '▸' : '▾') + ' 任务';
     var running = 0;
@@ -1457,7 +1537,7 @@
       chips += '<button class="job-chip' + (S.selectedJob === id ? ' active' : '') + '" data-act="job-select" data-id="' + id + '" title="' + esc(j.title) + '">' +
         '<span class="dot ' + j.status + '"></span><span class="chip-title">' + esc(j.title) + '</span></button>';
     });
-    chips += '<button class="job-chip' + (S.selectedJob === 0 ? ' active' : '') + '" data-act="job-select" data-id="0" title="面板输出日志"><span class="dot"></span><span class="chip-title">输出</span></button>';
+    chips += '<button class="job-chip' + (S.selectedJob === 0 ? ' active' : '') + '" data-act="job-select" data-id="0" title="面板操作日志（上传 / 下载 / 删除 / 终端等面板操作记录）"><span class="dot"></span><span class="chip-title">操作日志</span></button>';
     var chipsEl = $('#job-chips');
     if (chipsEl) chipsEl.innerHTML = chips;
 
@@ -1513,7 +1593,7 @@
     var stick = forceScroll === true ? true : nearBottom(logEl);
     var lines = currentLogLines();
     if (!lines.length) {
-      logEl.innerHTML = '<div class="empty-log">暂无日志。选择一个任务查看执行输出；点击上方“输出”查看面板操作日志。</div>';
+      logEl.innerHTML = '<div class="empty-log">暂无日志。选择一个任务查看执行日志；点击上方“操作日志”查看面板操作记录。</div>';
       return;
     }
     logEl.innerHTML = lines.map(logLineHtml).join('');
@@ -1563,6 +1643,102 @@
   // SFTP tab
   // ---------------------------------------------------------------------
 
+  var SFTP_SPLIT_MIN_PANE = 120; // px each pane keeps when dragging the splitter
+
+  // Remote pane's share of the SFTP height (0..1); default 50/50.
+  function sftpSplitRatio() {
+    return (typeof S.sftp.splitRatio === 'number' && isFinite(S.sftp.splitRatio)) ? S.sftp.splitRatio : 0.5;
+  }
+
+  // Minimum remote share that still leaves both panes at least
+  // SFTP_SPLIT_MIN_PANE pixels tall.
+  function sftpMinSplitRatio() {
+    var box = $('.sftp-panes');
+    if (!box) return 0.15;
+    var avail = Math.max(1, box.clientHeight - 10);
+    return Math.min(0.45, SFTP_SPLIT_MIN_PANE / avail);
+  }
+
+  function sftpClampSplitRatio(r) {
+    var minR = sftpMinSplitRatio();
+    return Math.max(minR, Math.min(1 - minR, r));
+  }
+
+  // Applies the current ratio to both panes (flex-grow weights with flex-basis
+  // 0 keep them filling the area proportionally at any container size).
+  function sftpApplySplitRatio(save) {
+    var ratio = sftpSplitRatio();
+    var rp = $('.pane-remote'), lp = $('.pane-local');
+    if (rp) rp.style.flexGrow = String(ratio);
+    if (lp) lp.style.flexGrow = String(1 - ratio);
+    var sp = $('.sftp-splitter');
+    if (sp) sp.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+    if (save) {
+      var saved = (S.sftp.splitRatio == null) ? null : Math.round(S.sftp.splitRatio * 1000) / 1000;
+      S.sftp.splitRatio = saved;
+      persistUi({ sftpSplitRatio: saved });
+    }
+  }
+
+  function sftpStateOf(pane) {
+    return pane === 'remote' ? S.sftp.remote : S.sftp.local;
+  }
+
+  function sftpPaneListEl(pane) {
+    return $(pane === 'remote' ? '#sftp-remote-list' : '#sftp-local-list');
+  }
+
+  // Prefix used to find descendants of `path` for the collapse cascade.
+  function sftpChildPrefix(path, pane) {
+    var p = String(path || '');
+    if (/[\\/]$/.test(p)) return p;
+    var sep = pane === 'remote' ? '/' : ((p.indexOf('\\') >= 0 || /^[A-Za-z]:/.test(p)) ? '\\' : '/');
+    return p + sep;
+  }
+
+  // Parent path of an entry (for keyboard Left on a collapsed/leaf row).
+  function sftpEntryParent(path, pane) {
+    var p = String(path || '');
+    if (pane === 'remote') return p.replace(/\/[^\/]+$/, '') || '/';
+    var m = p.match(/^([A-Za-z]:[\\/])(.+)$/);
+    if (m) {
+      var rest = m[2].replace(/[\\/]+$/, '');
+      if (rest.indexOf('\\') < 0 && rest.indexOf('/') < 0) return m[1];
+      return p.replace(/[\\/][^\\/]+$/, '');
+    }
+    var up = p.replace(/[\\/][^\\/]+$/, '');
+    if (up === p) return '';
+    return up || '/';
+  }
+
+  function sftpVisibleEntries(pane) {
+    var st = sftpStateOf(pane);
+    var out = [];
+    function walk(entries) {
+      (entries || []).forEach(function (e) {
+        out.push(e);
+        if (e.isDir && st.expanded.has(e.path)) {
+          var c = st.children[e.path];
+          if (c && c.loaded) walk(c.entries);
+        }
+      });
+    }
+    walk(pane === 'local' && st.isRoots ? st.roots : st.entries);
+    return out;
+  }
+
+  // Keeps the selected row inside the visible part of a pane list when moving
+  // the selection from the keyboard.
+  function sftpScrollSelectedIntoView(pane) {
+    var list = sftpPaneListEl(pane);
+    if (!list) return;
+    var row = list.querySelector('.tree-row.selected');
+    if (!row) return;
+    var lr = list.getBoundingClientRect(), rr = row.getBoundingClientRect();
+    if (rr.top < lr.top) list.scrollTop -= (lr.top - rr.top);
+    else if (rr.bottom > lr.bottom) list.scrollTop += (rr.bottom - lr.bottom);
+  }
+
   function sftpActiveHostId() {
     var hosts = S.state.config.sshServers || [];
     if (S.sftp.hostId && hosts.some(function (h) { return h.id === S.sftp.hostId; })) return S.sftp.hostId;
@@ -1577,7 +1753,7 @@
 
   function sftpDisconnect() {
     S.sftp.connected = false;
-    S.sftp.remote = { path: '', parent: undefined, entries: [], selected: new Set(), loading: false, error: '', loaded: false };
+    S.sftp.remote = { path: '', parent: undefined, entries: [], selected: new Set(), loading: false, error: '', loaded: false, expanded: new Set(), children: {}, index: {} };
     renderSftp();
   }
 
@@ -1593,6 +1769,18 @@
     await Promise.all(jobs);
   }
 
+  function sftpSortEntries(entries) {
+    return (entries || []).slice().sort(function (a, b) {
+      if (!!a.isDir !== !!b.isDir) return a.isDir ? -1 : 1;
+      return String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true, sensitivity: 'base' });
+    });
+  }
+
+  function sftpIndexEntries(entries, idx) {
+    (entries || []).forEach(function (e) { idx[e.path] = e; });
+    return idx;
+  }
+
   async function sftpRemoteLoad(path) {
     var hostId = S.sftp.hostId;
     if (!hostId || !S.sftp.connected) return;
@@ -1602,7 +1790,12 @@
     try {
       var res = await withAuth(function () { return rpc('list-remote', { hostId: hostId, path: path || '' }, 60000); });
       if (S.sftp.hostId !== hostId) return;
-      S.sftp.remote = { path: res.path, parent: res.parent, entries: res.entries || [], selected: new Set(), loading: false, error: '', loaded: true };
+      var rootEntries = sftpSortEntries(res.entries || []);
+      var idx = sftpIndexEntries(rootEntries, {});
+      S.sftp.remote = {
+        path: res.path, parent: res.parent, entries: rootEntries, selected: new Set(),
+        loading: false, error: '', loaded: true, expanded: new Set(), children: {}, index: idx
+      };
       S.sftp.lastRemote[hostId] = res.path;
       if (res.path) { rememberPath('remote', res.path); persistUi({}); }
     } catch (e) {
@@ -1617,37 +1810,298 @@
     renderSftp();
   }
 
-  async function sftpLocalLoad(path) {
-    var l = S.sftp.local;
-    l.loading = true; l.error = '';
+  async function sftpRemoteToggle(path) {
+    var hostId = S.sftp.hostId;
+    if (!hostId || !S.sftp.connected) return;
+    var r = S.sftp.remote;
+    if (r.expanded.has(path)) {
+      // Collapsing a node also collapses every expanded descendant, matching the IDE tree.
+      r.expanded.delete(path);
+      var prefix = path.replace(/\/+$/, '') + '/';
+      Array.from(r.expanded).forEach(function (p) {
+        if (p.indexOf(prefix) === 0) r.expanded.delete(p);
+      });
+      var hadDescendant = Array.from(r.selected).some(function (p) { return p.indexOf(prefix) === 0; });
+      if (hadDescendant) {
+        r.selected = new Set([path]);
+        r.lead = path;
+        r.anchor = path;
+      }
+      renderSftp();
+      return;
+    }
+    r.expanded.add(path);
+    var cached = r.children[path];
+    if (cached && cached.loaded) { renderSftp(); return; }
+    var rootPath = r.path;
+    r.children[path] = { entries: [], loading: true, error: '', loaded: false };
     renderSftp();
     try {
-      var res = await rpc('list-local', { path: path || '' });
-      S.sftp.local = {
-        path: res.isRoots ? '' : (res.path || ''), parent: res.parent, entries: res.entries || [], roots: res.roots || [],
-        selected: new Set(), loading: false, error: '', loaded: true, isRoots: !!res.isRoots
-      };
-      if (!res.isRoots) { rememberPath('local', res.path); persistUi({ localDir: res.path }); }
+      var res = await withAuth(function () { return rpc('list-remote', { hostId: hostId, path: path }, 60000); });
+      if (S.sftp.hostId !== hostId || S.sftp.remote.path !== rootPath) return;
+      var entries = sftpSortEntries(res.entries || []);
+      S.sftp.remote.children[path] = { entries: entries, loading: false, error: '', loaded: true };
+      sftpIndexEntries(entries, S.sftp.remote.index);
     } catch (e) {
-      S.sftp.local.loading = false;
-      S.sftp.local.loaded = true;
-      S.sftp.local.error = (e && e.message) || '读取本地目录失败';
-      S.sftp.local.entries = [];
-      S.sftp.local.selected = new Set();
+      if (S.sftp.hostId !== hostId || S.sftp.remote.path !== rootPath) return;
+      S.sftp.remote.children[path] = {
+        entries: [],
+        loading: false,
+        error: e && e.cancelled ? '已取消' : ((e && e.message) || '读取远程目录失败'),
+        loaded: true
+      };
+      if (e && e.code === 'auth') showError(e); else if (e && !e.cancelled) showError(e);
     }
     renderSftp();
   }
 
-  function sftpEntryRowHtml(e, pane, iconClass) {
-    var st = pane === 'remote' ? S.sftp.remote : S.sftp.local;
-    var sel = st.selected.has(e.path);
-    var icon = e.isDir ? 'icon-dir' : (e.isSymlink ? 'icon-link' : 'icon-file');
-    var perm = pane === 'remote' ? '<span class="entry-perm">' + esc(e.permissions || '') + '</span>' : '';
-    var size = (!e.isDir && e.size !== undefined && e.size !== null) ? '<span class="entry-size meta">' + esc(fmtSize(e.size)) + '</span>' : '<span class="entry-size meta"></span>';
-    return '<div class="list-row' + (sel ? ' selected' : '') + '" data-act="sftp-row" data-pane="' + pane + '" data-path="' + esc(e.path) + '" data-dir="' + (e.isDir ? '1' : '0') + '">' +
-      '<span class="' + icon + '"></span><span class="name' + (e.isLink ? ' muted' : '') + '" title="' + esc(e.name) + '">' + esc(e.name) + '</span>' +
-      perm + size + '</div>';
+  // Refreshes the root and every currently expanded folder, keeping the expanded
+  // nodes and still-existing selections (IDE's "Refresh" behaviour).
+  async function sftpRemoteRefreshAll() {
+    var hostId = S.sftp.hostId;
+    if (!hostId || !S.sftp.connected) return;
+    var prev = S.sftp.remote;
+    if (!prev.loaded) { sftpRemoteLoad(prev.path || ''); return; }
+    var rootPath = prev.path || '';
+    var expanded = Array.from(prev.expanded);
+    var selected = new Set(prev.selected);
+    var paths = [rootPath].concat(expanded.filter(function (p) { return p !== rootPath; }));
+    var results = [];
+    for (var i = 0; i < paths.length; i++) {
+      try {
+        var res = await withAuth(function () { return rpc('list-remote', { hostId: hostId, path: paths[i] }, 60000); });
+        if (S.sftp.hostId !== hostId || S.sftp.remote.path !== rootPath) return;
+        results.push({ ok: true, path: paths[i], res: res });
+      } catch (e) {
+        if (e && e.code === 'auth') showError(e); else if (e && !e.cancelled) showError(e);
+        results.push({ ok: false, path: paths[i], error: e && e.cancelled ? '已取消' : ((e && e.message) || '读取远程目录失败') });
+      }
+    }
+    if (S.sftp.hostId !== hostId || S.sftp.remote.path !== rootPath) return;
+    var rootResult = results[0];
+    if (!rootResult || !rootResult.ok) {
+      S.sftp.remote.error = rootResult ? rootResult.error : '读取远程目录失败';
+      S.sftp.remote.loading = false;
+      S.sftp.remote.loaded = true;
+      renderSftp();
+      return;
+    }
+    var rootEntries = sftpSortEntries(rootResult.res.entries || []);
+    var idx = sftpIndexEntries(rootEntries, {});
+    var children = {};
+    var nextExpanded = new Set();
+    results.slice(1).forEach(function (item) {
+      if (item.ok) {
+        var entries = sftpSortEntries(item.res.entries || []);
+        children[item.path] = { entries: entries, loading: false, error: '', loaded: true };
+        sftpIndexEntries(entries, idx);
+        nextExpanded.add(item.path);
+      } else {
+        children[item.path] = { entries: [], loading: false, error: item.error, loaded: true };
+        nextExpanded.add(item.path);
+      }
+    });
+    var nextSelected = new Set();
+    selected.forEach(function (p) { if (idx[p]) nextSelected.add(p); });
+    S.sftp.remote = {
+      path: rootResult.res.path, parent: rootResult.res.parent, entries: rootEntries,
+      selected: nextSelected, loading: false, error: '', loaded: true,
+      expanded: nextExpanded, children: children, index: idx
+    };
+    S.sftp.lastRemote[hostId] = rootResult.res.path;
+    renderSftp();
   }
+
+  async function sftpLocalLoad(path) {
+    var prev = S.sftp.local;
+    var epoch = (prev.epoch || 0) + 1;
+    S.sftp.local = Object.assign({}, prev, { loading: true, error: '', epoch: epoch });
+    renderSftp();
+    try {
+      var res = await rpc('list-local', { path: path || '' });
+      if (S.sftp.local.epoch !== epoch) return;
+      var entries = sftpSortEntries(res.entries || []);
+      var roots = res.roots || [];
+      S.sftp.local = {
+        path: res.isRoots ? '' : (res.path || ''), parent: res.parent, entries: entries, roots: roots,
+        selected: new Set(), loading: false, error: '', loaded: true, isRoots: !!res.isRoots,
+        expanded: new Set(), children: {}, index: sftpIndexEntries(entries.concat(roots), {}), epoch: epoch
+      };
+      if (!res.isRoots) { rememberPath('local', res.path); persistUi({ localDir: res.path }); }
+    } catch (e) {
+      if (S.sftp.local.epoch !== epoch) return;
+      S.sftp.local = Object.assign({}, S.sftp.local, {
+        loading: false, loaded: true, error: (e && e.message) || '读取本地目录失败',
+        entries: [], roots: [], selected: new Set(), isRoots: false,
+        expanded: new Set(), children: {}, index: {}
+      });
+    }
+    renderSftp();
+  }
+
+  // Lazily expands a local folder inline (same model as the remote tree).
+  // In the drive-roots view a "folder" is a drive: toggling enters that drive.
+  async function sftpLocalToggle(path) {
+    var l = S.sftp.local;
+    if (l.isRoots) { sftpLocalLoad(path); return; }
+    if (l.expanded.has(path)) {
+      l.expanded.delete(path);
+      var prefix = sftpChildPrefix(path, 'local');
+      Array.from(l.expanded).forEach(function (p) { if (p.indexOf(prefix) === 0) l.expanded.delete(p); });
+      var hadDescendant = Array.from(l.selected).some(function (p) { return p.indexOf(prefix) === 0; });
+      if (hadDescendant) {
+        l.selected = new Set([path]);
+        l.lead = path;
+        l.anchor = path;
+      }
+      renderSftp();
+      return;
+    }
+    l.expanded.add(path);
+    var cached = l.children[path];
+    if (cached && cached.loaded) { renderSftp(); return; }
+    var epoch = l.epoch || 0;
+    var rootPath = l.path;
+    l.children[path] = { entries: [], loading: true, error: '', loaded: false };
+    renderSftp();
+    try {
+      var res = await rpc('list-local', { path: path });
+      if (S.sftp.local.epoch !== epoch || S.sftp.local.isRoots || S.sftp.local.path !== rootPath) return;
+      var entries = sftpSortEntries(res.entries || []);
+      S.sftp.local.children[path] = { entries: entries, loading: false, error: '', loaded: true };
+      sftpIndexEntries(entries, S.sftp.local.index);
+    } catch (e) {
+      if (S.sftp.local.epoch !== epoch || S.sftp.local.isRoots || S.sftp.local.path !== rootPath) return;
+      S.sftp.local.children[path] = {
+        entries: [], loading: false,
+        error: (e && e.message) || '读取本地目录失败', loaded: true
+      };
+    }
+    renderSftp();
+  }
+
+  // Reloads the local root and every expanded folder, keeping expanded state
+  // and still-existing selections (mirrors the remote pane refresh).
+  async function sftpLocalRefreshAll() {
+    var prev = S.sftp.local;
+    if (!prev.loaded || prev.isRoots) { sftpLocalLoad(prev.isRoots ? '' : (prev.path || '')); return; }
+    var epoch = prev.epoch || 0;
+    var rootPath = prev.path || '';
+    var expanded = Array.from(prev.expanded);
+    var selected = new Set(prev.selected);
+    var paths = [rootPath].concat(expanded.filter(function (p) { return p !== rootPath; }));
+    var results = [];
+    for (var i = 0; i < paths.length; i++) {
+      try {
+        var res = await rpc('list-local', { path: paths[i] });
+        if (S.sftp.local.epoch !== epoch || S.sftp.local.path !== rootPath) return;
+        results.push({ ok: true, path: paths[i], res: res });
+      } catch (e) {
+        results.push({ ok: false, path: paths[i], error: (e && e.message) || '读取本地目录失败' });
+      }
+    }
+    if (S.sftp.local.epoch !== epoch || S.sftp.local.path !== rootPath) return;
+    var rootResult = results[0];
+    if (!rootResult || !rootResult.ok) {
+      S.sftp.local.error = rootResult ? rootResult.error : '读取本地目录失败';
+      S.sftp.local.loading = false;
+      S.sftp.local.loaded = true;
+      renderSftp();
+      return;
+    }
+    var rootEntries = sftpSortEntries(rootResult.res.entries || []);
+    var idx = sftpIndexEntries(rootEntries, {});
+    var children = {};
+    var nextExpanded = new Set();
+    results.slice(1).forEach(function (item) {
+      if (item.ok) {
+        var entries = sftpSortEntries(item.res.entries || []);
+        children[item.path] = { entries: entries, loading: false, error: '', loaded: true };
+        sftpIndexEntries(entries, idx);
+        nextExpanded.add(item.path);
+      } else {
+        children[item.path] = { entries: [], loading: false, error: item.error, loaded: true };
+        nextExpanded.add(item.path);
+      }
+    });
+    var nextSelected = new Set();
+    selected.forEach(function (p) { if (idx[p]) nextSelected.add(p); });
+    S.sftp.local = Object.assign({}, S.sftp.local, {
+      entries: rootEntries, selected: nextSelected, loading: false, error: '', loaded: true,
+      expanded: nextExpanded, children: children, index: idx
+    });
+    renderSftp();
+  }
+
+  var SFTP_SVGS = {
+    chevronRight: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M6 3.6 10.4 8 6 12.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    chevronDown: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.6 6 8 10.4 12.4 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    folder: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1.5 3.3h4.3l1.4 1.5h7.3v7.9h-13z" fill="currentColor" opacity=".16"/><path d="M1.5 3.3h4.3l1.4 1.5h7.3v7.9h-13z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>',
+    file: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 1.8h5.8l3.2 3.2v9.2h-9z" fill="currentColor" opacity=".08"/><path d="M3.5 1.8h5.8l3.2 3.2v9.2h-9z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/><path d="M9.3 1.8v3.2h3.2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>',
+    text: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 1.8h5.8l3.2 3.2v9.2h-9z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/><path d="M9.3 1.8v3.2h3.2M5.5 7.6h5M5.5 9.8h5M5.5 12h3.2" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    cfg: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2.2 4.6h11.6M2.2 8h11.6M2.2 11.4h11.6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><circle cx="5.2" cy="4.6" r="1.5" fill="var(--bg,#fff)" stroke="currentColor" stroke-width="1.2"/><circle cx="10.4" cy="8" r="1.5" fill="var(--bg,#fff)" stroke="currentColor" stroke-width="1.2"/><circle cx="6.2" cy="11.4" r="1.5" fill="var(--bg,#fff)" stroke="currentColor" stroke-width="1.2"/></svg>',
+    script: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.6" y="2.5" width="12.8" height="11" rx="1.4" fill="currentColor" opacity=".1"/><rect x="1.6" y="2.5" width="12.8" height="11" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M4.2 5.8 6.6 8l-2.4 2.2M7.8 10.3h4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    archive: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.2" fill="currentColor" opacity=".12"/><rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M8 3.2v2.1M8 6.5v1.8M8 9.5v1.7" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>',
+    code: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M7.2 4.4 4.4 8l2.8 3.6M8.8 4.4 11.6 8l-2.8 3.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    json: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M6 3.4c-1.8 0-1.6 1.4-1.6 2.3 0 1.2-.5 1.7-1.5 2.3 1 .6 1.5 1.1 1.5 2.3 0 .9-.2 2.3 1.6 2.3M10 3.4c1.8 0 1.6 1.4 1.6 2.3 0 1.2.5 1.7 1.5 2.3-1 .6-1.5 1.1-1.5 2.3 0 .9.2 2.3-1.6 2.3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>',
+    java: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4.3 6h7.2v3.6a3.2 3.2 0 0 1-3.2 3.2H7.5a3.2 3.2 0 0 1-3.2-3.2z" fill="currentColor" opacity=".14"/><path d="M4.3 6h7.2v3.6a3.2 3.2 0 0 1-3.2 3.2H7.5a3.2 3.2 0 0 1-3.2-3.2zM11.5 6.7h1.2a1.8 1.8 0 0 1 0 3.6h-1.2M6 2.8c-.8.8.8 1.2 0 2M8.4 2.4c-.8.8.8 1.2 0 2" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    image: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.3" fill="currentColor" opacity=".1"/><rect x="2" y="3" width="12" height="10" rx="1.3" fill="none" stroke="currentColor" stroke-width="1.1"/><circle cx="5.8" cy="6.2" r="1.1" fill="currentColor"/><path d="M2.8 11.6 6.2 8.4l2 1.9 2.3-2.3 2.8 3.6" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    link: '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M6.6 9.4a2.8 2.8 0 0 1 0-4l1.6-1.6a2.8 2.8 0 0 1 4 4l-.9.9M9.4 6.6a2.8 2.8 0 0 1 0 4l-1.6 1.6a2.8 2.8 0 0 1-4-4l.9-.9" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>'
+  };
+
+  function sftpFileIconKind(name) {
+    var n = String(name || '').toLowerCase();
+    var base = n;
+    var ext = n.indexOf('.') >= 0 ? n.slice(n.lastIndexOf('.')) : '';
+    if (base === '.bashrc' || base === '.bash_profile' || base === '.profile' || base === '.zshrc') return 'script';
+    if (/^(\.toml|\.ya?ml|\.ini|\.conf|\.cfg|\.properties|\.env)$/.test(ext)) return 'cfg';
+    if (ext === '.json') return 'json';
+    if (ext === '.xml' || ext === '.html' || ext === '.htm' || ext === '.css' || ext === '.scss') return 'code';
+    if (/^(\.sh|\.bash|\.zsh|\.bat|\.cmd|\.ps1)$/.test(ext)) return 'script';
+    if (/^(\.txt|\.md|\.log|\.rst)$/.test(ext)) return 'text';
+    if (/^(\.zip|\.tar|\.gz|\.tgz|\.7z|\.rar)$/.test(ext)) return 'archive';
+    if (/^(\.jar|\.war)$/.test(ext)) return 'archive';
+    if (/^(\.java|\.kt|\.kts|\.class)$/.test(ext)) return 'java';
+    if (/^(\.png|\.jpe?g|\.gif|\.bmp|\.webp|\.svg|\.ico)$/.test(ext)) return 'image';
+    if (/^(\.js|\.mjs|\.cjs|\.ts|\.tsx|\.jsx|\.py|\.go|\.rs|\.c|\.h|\.cpp|\.cs|\.rb|\.php|\.vue)$/.test(ext)) return 'code';
+    if (ext) return 'file';
+    return 'text';
+  }
+
+  function sftpIconHtml(kind, extraClass) {
+    return '<span class="tree-icon ' + esc(kind) + (extraClass ? ' ' + extraClass : '') + '">' + (SFTP_SVGS[kind] || SFTP_SVGS.file) + '</span>';
+  }
+
+  // Renders a pane's tree recursively: directories first sorted by name,
+  // chevron + 16px SVG icon + label. Both the remote and the local pane use the
+  // exact same row markup and interaction model (OpenIDEA's Remote Host tree).
+  function sftpTreeHtml(pane, entries, depth) {
+    var st = sftpStateOf(pane);
+    var rootsView = pane === 'local' && st.isRoots;
+    return sftpSortEntries(entries).map(function (e) {
+      var sel = st.selected.has(e.path);
+      var canExpand = e.isDir && !rootsView;
+      var expanded = !!(canExpand && st.expanded.has(e.path));
+      var kind = e.isDir ? 'folder' : (e.isSymlink ? 'link' : sftpFileIconKind(e.name));
+      var chevron = canExpand
+        ? '<span class="tree-chevron' + (expanded ? ' open' : '') + '" data-act="sftp-toggle" data-pane="' + pane + '" data-path="' + esc(e.path) + '" title="' + (expanded ? '折叠目录' : '展开目录') + '">' + (expanded ? SFTP_SVGS.chevronDown : SFTP_SVGS.chevronRight) + '</span>'
+        : '<span class="tree-chevron leaf">' + SFTP_SVGS.chevronRight + '</span>';
+      var row = '<div class="list-row tree-row' + (sel ? ' selected' : '') + '" style="padding-left:' + (6 + depth * 16) + 'px" data-act="sftp-row" data-pane="' + pane + '" data-path="' + esc(e.path) + '" data-dir="' + (e.isDir ? '1' : '0') + '" data-roots="' + (rootsView ? '1' : '0') + '" data-depth="' + depth + '">' +
+        chevron + sftpIconHtml(kind) + '<span class="name' + (e.isLink ? ' muted' : '') + '" title="' + esc(e.name) + '">' + esc(e.name) + '</span></div>';
+      if (canExpand && expanded) {
+        var child = st.children[e.path];
+        row += '<div class="tree-children" data-parent="' + esc(e.path) + '">';
+        if (!child || child.loading) row += '<div class="pane-msg small tree-msg"><span class="spinner"></span> 正在读取目录…</div>';
+        else if (child.error) row += '<div class="pane-msg err small tree-msg">' + esc(child.error) + '</div>';
+        else if (!child.entries.length) row += '<div class="pane-msg small tree-msg">空目录</div>';
+        else row += sftpTreeHtml(pane, child.entries, depth + 1);
+        row += '</div>';
+      }
+      return row;
+    }).join('');
+  }
+
+  function sftpRemoteVisibleEntries() { return sftpVisibleEntries('remote'); }
 
   function renderSftp() {
     var root = $('#tab-sftp');
@@ -1655,6 +2109,8 @@
     // Re-rendering replaces the pane list elements; remember their scroll
     // offsets (and listed path) so a selection refresh does not jump to the top.
     var prevRemote = $('#sftp-remote-list'), prevLocal = $('#sftp-local-list');
+    var remoteFocused = !!(prevRemote && document.activeElement === prevRemote);
+    var localFocused = !!(prevLocal && document.activeElement === prevLocal);
     var remoteScroll = prevRemote ? [prevRemote.scrollTop, prevRemote.scrollLeft] : null;
     var localScroll = prevLocal ? [prevLocal.scrollTop, prevLocal.scrollLeft] : null;
     var remotePathKey = prevRemote ? (prevRemote.getAttribute('data-path') || '') : null;
@@ -1666,67 +2122,70 @@
       return;
     }
     if (hostId && !S.sftp.hostId) S.sftp.hostId = hostId;
-    var host = hostById(S.sftp.hostId);
     var r = S.sftp.remote, l = S.sftp.local;
+    var ratio = sftpSplitRatio();
     var html = '<div class="toolbar">' +
       '<span class="small muted">主机</span>' +
       '<select data-change="sftp-host" class="grow" title="选择主机">' + hosts.map(function (h) {
         return '<option value="' + h.id + '"' + (h.id === S.sftp.hostId ? ' selected' : '') + '>' + esc(h.username + '@' + h.ip + ':' + h.port + ' [' + (h.tag || 'Default') + ']' + (h.description ? ' — ' + h.description : '')) + '</option>';
       }).join('') + '</select>' +
       '<button class="btn small' + (S.sftp.connected ? '' : ' primary') + '" data-act="sftp-connect">' + (S.sftp.connected ? '断开' : '连接') + '</button>' +
-      '<button class="btn small" data-act="sftp-refresh"' + (S.sftp.connected ? '' : ' disabled') + ' title="刷新当前远端目录">⟳ 刷新</button>' +
     '</div>';
 
     html += '<datalist id="sftp-remote-history">' + S.sftp.remoteHistory.map(function (p) { return '<option value="' + esc(p) + '"></option>'; }).join('') + '</datalist>' +
       '<datalist id="sftp-local-history">' + S.sftp.localHistory.map(function (p) { return '<option value="' + esc(p) + '"></option>'; }).join('') + '</datalist>';
 
-    // Remote pane
-    html += '<div class="pane"><div class="pane-head"><span class="pane-title">远端</span>' +
-      '<input class="path-input" id="sftp-remote-path" type="text" list="sftp-remote-history" autocomplete="off" value="' + esc(r.path || '') + '" placeholder="远程目录，留空表示主目录（~）" title="输入路径后按回车跳转；下拉可选择最近访问的目录">' +
-      '<button class="btn tiny" data-act="sftp-remote-go">转到</button>' +
-      '<button class="btn tiny" data-act="sftp-remote-up"' + (r.parent === null || r.parent === undefined ? ' disabled' : '') + ' title="上级目录">↑</button>' +
-      '<button class="btn tiny" data-act="sftp-remote-refresh" title="刷新">⟳</button></div>' +
+    // Remote pane (path bar + toolbar + tree, same structure as the local pane)
+    html += '<div class="sftp-panes">';
+    html += '<div class="pane pane-remote" style="flex-grow:' + ratio + '"><div class="pane-head"><span class="pane-title">远端</span>' +
+      '<button class="btn tiny" data-act="sftp-pane-up" data-pane="remote"' + (r.parent === null || r.parent === undefined ? ' disabled' : '') + ' title="上级目录（Parent Folder）">↑</button>' +
+      '<button class="btn tiny" data-act="sftp-pane-home" data-pane="remote" title="主目录（~）">~</button>' +
+      '<input class="path-input" id="sftp-remote-path" type="text" list="sftp-remote-history" autocomplete="off" value="' + esc(r.path || '') + '" placeholder="~" title="输入路径后按回车跳转；下拉可选择最近访问的目录">' +
+      '<button class="btn tiny" data-act="sftp-pane-go" data-pane="remote">转到</button></div>' +
       '<div class="pane-tools">' +
-        '<button class="btn tiny primary" data-act="sftp-upload" title="把本地窗格选中的文件/目录上传到当前远端目录">↑ 上传所选</button>' +
-        '<button class="btn tiny" data-act="sftp-download" title="把远端选中的文件/目录下载到当前本地目录">↓ 下载所选</button>' +
+        '<button class="btn tiny primary" data-act="sftp-download" title="把远端选中的文件/目录下载到当前本地目录">↓ 下载所选</button>' +
         '<button class="btn tiny" data-act="sftp-mkdir">新建文件夹</button>' +
         '<button class="btn tiny" data-act="sftp-rename" title="重命名选中的单项">重命名</button>' +
         '<button class="btn tiny danger" data-act="sftp-delete">删除</button>' +
         '<button class="btn tiny" data-act="sftp-chmod" title="修改权限（如 755）">权限</button>' +
         '<button class="btn tiny" data-act="sftp-terminal" title="在远端当前目录打开终端">终端</button>' +
-      '</div><div class="pane-list" id="sftp-remote-list" data-path="' + esc(r.path || '') + '">';
+        '<span class="spacer"></span>' +
+        '<button class="btn tiny" data-act="sftp-pane-refresh" data-pane="remote"' + (S.sftp.connected ? '' : ' disabled') + ' title="刷新当前远端目录与已展开的目录">⟳ 刷新</button>' +
+        '<button class="btn tiny" data-act="sftp-pane-collapse-all" data-pane="remote"' + (S.sftp.connected ? '' : ' disabled') + ' title="折叠全部目录">⇈ 折叠全部</button>' +
+      '</div><div class="pane-list" id="sftp-remote-list" tabindex="0" data-path="' + esc(r.path || '') + '">';
     if (!S.sftp.connected) html += '<div class="pane-msg">未连接：点击上方“连接”按钮读取远端目录。</div>';
     else if (r.loading) html += '<div class="pane-msg"><span class="spinner"></span> 正在读取远程目录…</div>';
     else if (r.error) html += '<div class="pane-msg err">' + esc(r.error) + '</div>';
     else if (!r.loaded) html += '<div class="pane-msg">点击“连接”读取远程目录。</div>';
     else if (!r.entries.length) html += '<div class="pane-msg">空目录</div>';
-    else html += r.entries.map(function (e) { return sftpEntryRowHtml(e, 'remote'); }).join('');
+    else html += sftpTreeHtml('remote', r.entries, 0);
     html += '</div></div>';
+    html += '<div class="sftp-splitter" role="separator" aria-orientation="horizontal" aria-label="调整远端与本地窗格高度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(ratio * 100) + '" tabindex="0" title="拖动调整远端 / 本地窗格比例，双击恢复 50/50；聚焦后 ↑/↓ 微调，Home 复位"></div>';
 
-    // Local pane
-    html += '<div class="pane"><div class="pane-head"><span class="pane-title">本地</span>' +
-      '<input class="path-input" id="sftp-local-path" type="text" list="sftp-local-history" autocomplete="off" value="' + esc(l.isRoots ? '' : (l.path || '')) + '" placeholder="本地目录（项目内路径可直接访问；其他目录需授予 process:powershell 或 fs.read）" title="输入路径后按回车跳转；下拉可选择最近访问的目录">' +
-      '<button class="btn tiny" data-act="sftp-local-go">转到</button>' +
-      '<button class="btn tiny" data-act="sftp-local-up"' + (l.parent === null || l.parent === undefined || l.isRoots ? ' disabled' : '') + ' title="上级目录">↑</button>' +
-      '<button class="btn tiny" data-act="sftp-local-browse" title="使用系统目录选择框">浏览…</button>' +
-      '<button class="btn tiny" data-act="sftp-local-refresh" title="刷新">⟳</button></div>' +
+    // Local pane (mirrors the remote pane: ↑ / ~ / path input / Go, same tools row)
+    html += '<div class="pane pane-local" style="flex-grow:' + (1 - ratio) + '"><div class="pane-head"><span class="pane-title">本地</span>' +
+      '<button class="btn tiny" data-act="sftp-pane-up" data-pane="local"' + (l.parent === null || l.parent === undefined || l.isRoots ? ' disabled' : '') + ' title="上级目录（Parent Folder）">↑</button>' +
+      '<button class="btn tiny" data-act="sftp-pane-home" data-pane="local" title="用户主目录（~）">~</button>' +
+      '<input class="path-input" id="sftp-local-path" type="text" list="sftp-local-history" autocomplete="off" value="' + esc(l.isRoots ? '' : (l.path || '')) + '" placeholder="本地目录路径（~ 表示用户主目录）" title="输入路径后按回车跳转；支持绝对路径与 ~；项目外目录需授予 process:powershell 或 fs.read">' +
+      '<button class="btn tiny" data-act="sftp-pane-go" data-pane="local">转到</button></div>' +
       '<div class="pane-tools">' +
+        '<button class="btn tiny primary" data-act="sftp-upload" title="把本地窗格选中的文件/目录上传到当前远端目录">↑ 上传所选</button>' +
         '<button class="btn tiny" data-act="sftp-local-project" title="跳转到当前项目根目录">项目根目录</button>' +
         '<button class="btn tiny" data-act="sftp-local-drives" title="显示磁盘根目录">磁盘根</button>' +
-        '<span class="spacer"></span><span class="small muted" title="按住 Ctrl 点击可多选">Ctrl+点击 多选</span>' +
-      '</div><div class="pane-list" id="sftp-local-list" data-path="' + esc(l.isRoots ? ':roots' : (l.path || '')) + '">';
+        '<button class="btn tiny" data-act="sftp-local-browse" title="使用系统目录选择框">浏览…</button>' +
+        '<span class="spacer"></span>' +
+        '<button class="btn tiny" data-act="sftp-pane-refresh" data-pane="local" title="刷新当前本地目录与已展开的目录">⟳ 刷新</button>' +
+        '<button class="btn tiny" data-act="sftp-pane-collapse-all" data-pane="local" title="折叠全部目录">⇈ 折叠全部</button>' +
+      '</div><div class="pane-list" id="sftp-local-list" tabindex="0" data-path="' + esc(l.isRoots ? ':roots' : (l.path || '')) + '">';
     if (l.loading) html += '<div class="pane-msg"><span class="spinner"></span> 正在读取本地目录…</div>';
     else if (l.error) html += '<div class="pane-msg err">' + esc(l.error) + '</div><div class="pane-msg"><button class="btn tiny" data-act="sftp-local-drives">查看磁盘根目录</button> <button class="btn tiny" data-act="sftp-local-project">打开项目根目录</button></div>';
-    else if (l.isRoots) html += l.roots.map(function (rt) {
-      return '<div class="list-row" data-act="sftp-local-go-path" data-path="' + esc(rt.path) + '"><span class="icon-dir"></span><span class="name">' + esc(rt.name) + ' (' + esc(rt.path) + ')</span></div>';
-    }).join('') || '<div class="pane-msg">没有可用的磁盘。</div>';
+    else if (l.isRoots) html += l.roots.length ? sftpTreeHtml('local', l.roots, 0) : '<div class="pane-msg">没有可用的磁盘。</div>';
     else if (!l.loaded) html += '<div class="pane-msg">尚未加载本地目录。</div>';
     else if (!l.entries.length) html += '<div class="pane-msg">空目录</div>';
-    else html += l.entries.map(function (e) { return sftpEntryRowHtml(e, 'local'); }).join('');
+    else html += sftpTreeHtml('local', l.entries, 0);
     html += '</div></div>';
+    html += '</div>'; // .sftp-panes
 
-    html += '<div class="small muted">提示：单击选中，Ctrl+点击多选，双击目录进入（双击远端文件下载）；“↑ 上传所选”把本地选中项上传到当前远端目录；“↓ 下载所选”把远端选中项下载到当前本地目录。' +
-      (host ? ' 当前主机：' + esc(hostTitle(host)) : '') + '</div>';
     root.innerHTML = html;
     var nextRemote = $('#sftp-remote-list'), nextLocal = $('#sftp-local-list');
     if (nextRemote && remoteScroll && remotePathKey === (nextRemote.getAttribute('data-path') || '')) {
@@ -1737,11 +2196,15 @@
       nextLocal.scrollTop = localScroll[0];
       nextLocal.scrollLeft = localScroll[1];
     }
+    if (nextRemote && remoteFocused) { try { nextRemote.focus({ preventScroll: true }); } catch (e) {} }
+    if (nextLocal && localFocused) { try { nextLocal.focus({ preventScroll: true }); } catch (e) {} }
   }
 
   function sftpSelectedEntries(pane) {
-    var st = pane === 'remote' ? S.sftp.remote : S.sftp.local;
-    return (st.entries || []).filter(function (e) { return st.selected.has(e.path); });
+    var st = sftpStateOf(pane);
+    if (pane === 'local' && st.isRoots) return [];
+    return Object.keys(st.index || {}).map(function (k) { return st.index[k]; })
+      .filter(function (e) { return st.selected.has(e.path); });
   }
 
   async function sftpDoUpload() {
@@ -2275,7 +2738,7 @@
       if (topModal()) topModal().close();
       S.sftp.hostId = id;
       S.sftp.connected = false;
-      S.sftp.remote = { path: '', parent: undefined, entries: [], selected: new Set(), loading: false, error: '', loaded: false };
+      S.sftp.remote = { path: '', parent: undefined, entries: [], selected: new Set(), loading: false, error: '', loaded: false, expanded: new Set(), children: {}, index: {} };
       persistUi({ selectedHost: id, tab: 'sftp' });
       setTab('sftp', true);
     },
@@ -2518,36 +2981,57 @@
       if (S.sftp.connected) { sftpDisconnect(); return; }
       sftpConnect(sftpActiveHostId());
     },
-    'sftp-refresh': function () {
-      if (!sftpEnsureConnected()) return;
-      sftpRemoteLoad(S.sftp.remote.path || '');
+    'sftp-pane-up': function (el) {
+      var pane = el.getAttribute('data-pane') || 'remote';
+      if (pane === 'remote') {
+        if (!sftpEnsureConnected()) return;
+        var p = S.sftp.remote.parent;
+        if (p !== null && p !== undefined) sftpRemoteLoad(p);
+      } else {
+        var lp = S.sftp.local.parent;
+        if (lp !== null && lp !== undefined && !S.sftp.local.isRoots) sftpLocalLoad(lp);
+      }
     },
-    'sftp-remote-go': function () {
-      if (!sftpEnsureConnected()) return;
-      var v = $('#sftp-remote-path') ? $('#sftp-remote-path').value.trim() : '';
-      sftpRemoteLoad(v);
+    'sftp-pane-home': function (el) {
+      var pane = el.getAttribute('data-pane') || 'remote';
+      if (pane === 'remote') { if (!sftpEnsureConnected()) return; sftpRemoteLoad(''); }
+      else sftpLocalLoad('~');
     },
-    'sftp-remote-up': function () {
-      if (!sftpEnsureConnected()) return;
-      var p = S.sftp.remote.parent;
-      if (p === null || p === undefined) return;
-      sftpRemoteLoad(p);
+    'sftp-pane-go': function (el) {
+      var pane = el.getAttribute('data-pane') || 'remote';
+      if (pane === 'remote') {
+        if (!sftpEnsureConnected()) return;
+        var v = $('#sftp-remote-path') ? $('#sftp-remote-path').value.trim() : '';
+        sftpRemoteLoad(v);
+      } else {
+        var lv = $('#sftp-local-path') ? $('#sftp-local-path').value.trim() : '';
+        sftpLocalLoad(lv);
+      }
     },
-    'sftp-remote-refresh': function () {
-      if (!sftpEnsureConnected()) return;
-      sftpRemoteLoad(S.sftp.remote.path);
+    'sftp-pane-refresh': function (el) {
+      var pane = el.getAttribute('data-pane') || 'remote';
+      if (pane === 'remote') { if (!sftpEnsureConnected()) return; sftpRemoteRefreshAll(); }
+      else sftpLocalRefreshAll();
     },
-    'sftp-local-go': function () {
-      var v = $('#sftp-local-path') ? $('#sftp-local-path').value.trim() : '';
-      sftpLocalLoad(v);
+    'sftp-pane-collapse-all': function (el) {
+      var pane = el.getAttribute('data-pane') || 'remote';
+      if (pane === 'remote') {
+        if (!sftpEnsureConnected()) return;
+        S.sftp.remote.expanded = new Set();
+      } else {
+        S.sftp.local.expanded = new Set();
+      }
+      S.sftp.lastRowClick = null;
+      renderSftp();
     },
-    'sftp-local-go-path': function (el) { sftpLocalLoad(el.getAttribute('data-path')); },
-    'sftp-local-up': function () {
-      var p = S.sftp.local.parent;
-      if (p === null || p === undefined) return;
-      sftpLocalLoad(p);
+    'sftp-toggle': function (el) {
+      S.sftp.lastRowClick = null;
+      var pane = el.getAttribute('data-pane') || 'remote';
+      var p = el.getAttribute('data-path');
+      if (!p) return;
+      if (pane === 'remote') { if (!sftpEnsureConnected()) return; sftpRemoteToggle(p); }
+      else sftpLocalToggle(p);
     },
-    'sftp-local-refresh': function () { sftpLocalLoad(S.sftp.local.isRoots ? '' : S.sftp.local.path); },
     'sftp-local-browse': async function () {
       try {
         var init = S.sftp.local.isRoots ? undefined : (S.sftp.local.path || undefined);
@@ -2561,35 +3045,55 @@
     },
     'sftp-local-drives': function () { sftpLocalLoad(''); },
     'sftp-row': function (el, e) {
-      var pane = el.getAttribute('data-pane');
+      var pane = el.getAttribute('data-pane') || 'remote';
+      if (pane === 'remote' && !S.sftp.connected) return;
       var path = el.getAttribute('data-path');
       var isDir = el.getAttribute('data-dir') === '1';
+      var isRoots = el.getAttribute('data-roots') === '1';
       var now = Date.now();
       // The list is re-rendered after each click, so a native dblclick may be
       // lost when the first clicked element is replaced. Track the last click
-      // ourselves: a second plain click on the same row within 500 ms enters a
-      // directory (or downloads a remote file); a single click only selects.
+      // ourselves: a second plain click on the same row within 500 ms expands
+      // or collapses a directory (or downloads a remote file); a single click
+      // only selects.
+      var st = sftpStateOf(pane);
+      if (e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        var visible = sftpVisibleEntries(pane);
+        var anchorPath = st.anchor || Array.from(st.selected)[0] || path;
+        var aIdx = -1, bIdx = -1;
+        visible.forEach(function (item, idx) { if (item.path === anchorPath) aIdx = idx; if (item.path === path) bIdx = idx; });
+        if (aIdx >= 0 && bIdx >= 0) {
+          var range = visible.slice(Math.min(aIdx, bIdx), Math.max(aIdx, bIdx) + 1).map(function (item) { return item.path; });
+          st.selected = new Set(range);
+          st.lead = path;
+          S.sftp.lastRowClick = null;
+          renderSftp();
+          return;
+        }
+      }
       var prev = S.sftp.lastRowClick;
       var doubleClick = prev && prev.pane === pane && prev.path === path && now - prev.ts <= 500 &&
-        !(e.ctrlKey || e.metaKey) && !prev.ctrl;
+        !(e.ctrlKey || e.metaKey) && !e.shiftKey && !prev.ctrl;
       S.sftp.lastRowClick = { pane: pane, path: path, ts: now, ctrl: !!(e.ctrlKey || e.metaKey) };
       if (doubleClick) {
         S.sftp.lastRowClick = null;
         S.sftp.lastNavTs = now;
         if (isDir) {
-          if (pane === 'remote') { if (!sftpEnsureConnected()) return; sftpRemoteLoad(path); }
-          else sftpLocalLoad(path);
+          if (pane === 'remote') { if (!sftpEnsureConnected()) return; sftpRemoteToggle(path); }
+          else if (isRoots) sftpLocalLoad(path);
+          else sftpLocalToggle(path);
         } else if (pane === 'remote') {
           S.sftp.remote.selected = new Set([path]); renderSftp(); sftpDoDownload();
         }
         return;
       }
-      var st = pane === 'remote' ? S.sftp.remote : S.sftp.local;
       if (e.ctrlKey || e.metaKey) {
         if (st.selected.has(path)) st.selected.delete(path); else st.selected.add(path);
       } else {
         st.selected = new Set([path]);
       }
+      st.anchor = path;
+      st.lead = path;
       renderSftp();
     },
     'sftp-upload': function () { sftpDoUpload(); },
@@ -2605,7 +3109,7 @@
       try {
         await withAuth(function () { return rpc('sftp-mkdir', { hostId: hostId, path: joinRemote(S.sftp.remote.path, name.trim()) }); });
         toast('文件夹已创建', 'success');
-        sftpRemoteLoad(S.sftp.remote.path);
+        sftpRemoteRefreshAll();
       } catch (e) { if (!e.cancelled) showError(e); }
     },
     'sftp-rename': async function () {
@@ -2619,9 +3123,10 @@
       });
       if (name === null || name.trim() === e.name) return;
       try {
-        await withAuth(function () { return rpc('sftp-rename', { hostId: hostId, from: e.path, to: joinRemote(S.sftp.remote.path, name.trim()) }); });
+        var parent = e.path.replace(/\/[^\/]+$/, '') || '/';
+        await withAuth(function () { return rpc('sftp-rename', { hostId: hostId, from: e.path, to: joinRemote(parent, name.trim()) }); });
         toast('已重命名', 'success');
-        sftpRemoteLoad(S.sftp.remote.path);
+        sftpRemoteRefreshAll();
       } catch (err) { if (!err.cancelled) showError(err); }
     },
     'sftp-delete': async function () {
@@ -2637,7 +3142,7 @@
       try {
         await withAuth(function () { return rpc('sftp-delete', { hostId: hostId, paths: picked.map(function (e) { return e.path; }) }); });
         toast('已删除 ' + picked.length + ' 项', 'success');
-        sftpRemoteLoad(S.sftp.remote.path);
+        sftpRemoteRefreshAll();
       } catch (err) { if (!err.cancelled) showError(err); }
     },
     'sftp-chmod': async function () {
@@ -2653,7 +3158,7 @@
       try {
         await withAuth(function () { return rpc('sftp-chmod', { hostId: hostId, path: e.path, mode: mode.trim() }); });
         toast('权限已修改', 'success');
-        sftpRemoteLoad(S.sftp.remote.path);
+        sftpRemoteRefreshAll();
       } catch (err) { if (!err.cancelled) showError(err); }
     },
     'sftp-terminal': async function () {
@@ -2752,7 +3257,7 @@
       var id = parseInt(el.value, 10);
       S.sftp.hostId = id;
       S.sftp.connected = false;
-      S.sftp.remote = { path: '', parent: undefined, entries: [], selected: new Set(), loading: false, error: '', loaded: false };
+      S.sftp.remote = { path: '', parent: undefined, entries: [], selected: new Set(), loading: false, error: '', loaded: false, expanded: new Set(), children: {}, index: {} };
       persistUi({ selectedHost: id });
       renderSftp();
     },
@@ -2814,6 +3319,19 @@
   });
 
   document.addEventListener('dblclick', function (e) {
+    var crz = e.target.closest ? e.target.closest('#console-resizer') : null;
+    if (crz) {
+      S.sftp.consoleH = null;
+      applyConsoleHeight();
+      persistUi({ consoleHeight: null });
+      return;
+    }
+    var sp = e.target.closest ? e.target.closest('.sftp-splitter') : null;
+    if (sp) {
+      S.sftp.splitRatio = null;
+      sftpApplySplitRatio(true);
+      return;
+    }
     var el = e.target.closest ? e.target.closest('[data-act]') : null;
     if (!el) return;
     var act = el.getAttribute('data-act');
@@ -2868,7 +3386,175 @@
   // Disable the webview's default right-click menu everywhere in the panel.
   document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 
+  // Dragging the single divider between the remote and local SFTP panes adjusts
+  // their height ratio (double-click resets it to 50/50); dragging the top edge
+  // of the task console adjusts the console height (double-click resets it).
+  document.addEventListener('mousedown', function (e) {
+    if (e.button !== 0) return;
+    var target = e.target;
+    if (!target || !target.closest) return;
+
+    var crz = target.closest('#console-resizer');
+    if (crz) {
+      var consoleEl = $('#console');
+      if (!consoleEl) return;
+      e.preventDefault();
+      var cStartY = e.clientY;
+      var cStartH = consoleEl.getBoundingClientRect().height;
+      var cMoved = false;
+      function onConsoleMove(ev) {
+        var h = consoleClampHeight(cStartH - (ev.clientY - cStartY));
+        if (h == null) return;
+        cMoved = true;
+        S.sftp.consoleH = h;
+        applyConsoleHeight();
+      }
+      function onConsoleUp() {
+        document.removeEventListener('mousemove', onConsoleMove);
+        document.removeEventListener('mouseup', onConsoleUp);
+        document.body.classList.remove('console-resizing');
+        if (cMoved) persistUi({ consoleHeight: S.sftp.consoleH });
+      }
+      document.body.classList.add('console-resizing');
+      document.addEventListener('mousemove', onConsoleMove);
+      document.addEventListener('mouseup', onConsoleUp);
+      return;
+    }
+
+    var sp = target.closest('.sftp-splitter');
+    if (!sp) return;
+    var box = $('.sftp-panes');
+    if (!box) return;
+    e.preventDefault();
+    var boxTop = box.getBoundingClientRect().top;
+    var avail = Math.max(1, box.clientHeight - sp.offsetHeight);
+    var moved = false;
+    function onMove(ev) {
+      moved = true;
+      var offset = ev.clientY - boxTop - sp.offsetHeight / 2;
+      S.sftp.splitRatio = sftpClampSplitRatio(offset / avail);
+      sftpApplySplitRatio(false);
+    }
+    function onUp() {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      document.body.classList.remove('sftp-resizing');
+      if (moved) sftpApplySplitRatio(true);
+      S.sftp.lastRowClick = null;
+    }
+    document.body.classList.add('sftp-resizing');
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  });
+
+  // Keyboard support for the SFTP divider and the task-console resizer.
+  document.addEventListener('keydown', function (e) {
+    var target = e.target;
+    if (!target || !target.closest) return;
+    var sp = target.closest('.sftp-splitter');
+    if (sp) {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && e.key !== 'Home') return;
+      e.preventDefault();
+      if (e.key === 'Home') { S.sftp.splitRatio = null; sftpApplySplitRatio(true); return; }
+      var step = e.shiftKey ? 0.1 : 0.05;
+      S.sftp.splitRatio = sftpClampSplitRatio(sftpSplitRatio() + (e.key === 'ArrowDown' ? step : -step));
+      sftpApplySplitRatio(true);
+      return;
+    }
+    var crz = target.closest('#console-resizer');
+    if (crz) {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && e.key !== 'Home') return;
+      e.preventDefault();
+      if (e.key === 'Home') {
+        S.sftp.consoleH = null;
+        applyConsoleHeight();
+        persistUi({ consoleHeight: null });
+        return;
+      }
+      var el = $('#console');
+      var cur = el ? el.getBoundingClientRect().height : CONSOLE_MIN_H;
+      var delta = e.shiftKey ? 40 : 16;
+      var next = consoleClampHeight(cur + (e.key === 'ArrowUp' ? delta : -delta));
+      S.sftp.consoleH = next;
+      applyConsoleHeight();
+      persistUi({ consoleHeight: S.sftp.consoleH });
+    }
+  });
+
   // Enter key in path inputs
+  // Keyboard navigation inside either SFTP tree (IDE tree key model subset).
+  document.addEventListener('keydown', function (e) {
+    if (S.tab !== 'sftp') return;
+    var pane = null;
+    var list = null;
+    if (S.sftp.connected) {
+      var rl = $('#sftp-remote-list');
+      if (rl && (e.target === rl || rl.contains(e.target))) { pane = 'remote'; list = rl; }
+    }
+    if (!list) {
+      var ll = $('#sftp-local-list');
+      if (ll && (e.target === ll || ll.contains(e.target))) { pane = 'local'; list = ll; }
+    }
+    if (!list) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    var keys = ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter'];
+    if (keys.indexOf(e.key) < 0) return;
+    e.preventDefault();
+    var st = sftpStateOf(pane);
+    var visible = sftpVisibleEntries(pane);
+    if (!visible.length) return;
+    var cur = st.lead || Array.from(st.selected)[0] || '';
+    var idx = -1;
+    visible.forEach(function (item, i) { if (item.path === cur) idx = i; });
+    var rootsView = pane === 'local' && st.isRoots;
+    var toggle = function (p) { if (pane === 'remote') sftpRemoteToggle(p); else sftpLocalToggle(p); };
+    var selectAt = function (i) {
+      if (i < 0 || i >= visible.length) return;
+      var p = visible[i].path;
+      st.selected = new Set([p]);
+      st.lead = p;
+      st.anchor = p;
+      S.sftp.lastRowClick = null;
+      renderSftp();
+      sftpScrollSelectedIntoView(pane);
+    };
+    if (e.key === 'ArrowDown') { selectAt(idx < 0 ? 0 : Math.min(visible.length - 1, idx + 1)); return; }
+    if (e.key === 'ArrowUp') { selectAt(idx < 0 ? visible.length - 1 : Math.max(0, idx - 1)); return; }
+    if (e.key === 'Home') { selectAt(0); return; }
+    if (e.key === 'End') { selectAt(visible.length - 1); return; }
+    var entry = idx >= 0 ? visible[idx] : null;
+    if (!entry) { selectAt(0); return; }
+    if (e.key === 'ArrowRight') {
+      if (entry.isDir && !rootsView) {
+        if (!st.expanded.has(entry.path)) { toggle(entry.path); return; }
+        var child = (st.children[entry.path] && st.children[entry.path].entries) || [];
+        if (child.length) {
+          var next = child[0].path;
+          visible.forEach(function (item, i) { if (item.path === next) selectAt(i); });
+        }
+      }
+      return;
+    }
+    if (e.key === 'ArrowLeft') {
+      if (entry.isDir && !rootsView && st.expanded.has(entry.path)) { toggle(entry.path); return; }
+      var parentPath = sftpEntryParent(entry.path, pane);
+      visible.forEach(function (item, i) { if (item.path === parentPath) selectAt(i); });
+      return;
+    }
+    if (e.key === 'Enter') {
+      if (entry.isDir) {
+        if (rootsView) sftpLocalLoad(entry.path);
+        else toggle(entry.path);
+        return;
+      }
+      if (pane === 'remote') {
+        S.sftp.remote.selected = new Set([entry.path]);
+        renderSftp();
+        sftpDoDownload();
+      }
+    }
+  });
+
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Enter') return;
     var id = e.target && e.target.id;
@@ -2888,8 +3574,15 @@
   // render "Finished at:" in local time (WASI has no timezone database).
   function reportTimezone() {
     try {
-      rpc('tz-offset', { offsetMinutes: -new Date().getTimezoneOffset() }).catch(function () {});
-    } catch (e) {}
+      return rpc('tz-offset', { offsetMinutes: -new Date().getTimezoneOffset() }).then(function (res) {
+        if (res && S.state && 'effectiveMinutes' in res) {
+          var changed = S.state.effectiveTzOffset !== res.effectiveMinutes;
+          S.state.effectiveTzOffset = res.effectiveMinutes;
+          if (changed) renderConsole();
+        }
+        return res;
+      }).catch(function () { return undefined; });
+    } catch (e) { return Promise.resolve(undefined); }
   }
 
   async function boot() {
@@ -2898,7 +3591,7 @@
       $('#tab-hosts').innerHTML = '<div class="hint-box err">未检测到 window.openidea 桥接接口：请在 OpenIDEA 的 Easy Deploy 面板中打开此页面。</div>';
       return;
     }
-    reportTimezone();
+    await reportTimezone();
     try {
       var st = await rpc('ready');
       S.tab = (st.ui && st.ui.tab) || 'hosts';

@@ -242,7 +242,11 @@ impl EasyDeploy {
         self.hot.tool_archive.clear();
         self.hot.tool_parts = parts.clone();
         self.hot.save();
-        self.push_op_log("info", &format!("Arthas tool pack downloaded ({total} bytes, {} part(s))", parts.len()));
+        self.push_op_log_i18n(
+            "info",
+            format!("Arthas tool pack downloaded ({total} bytes, {} part(s))", parts.len()),
+            format!("Arthas 工具包已下载（{total} 字节，{} 个分片）", parts.len()),
+        );
         Ok(json!({
             "size": total,
             "parts": parts.len(),
@@ -331,7 +335,7 @@ impl EasyDeploy {
         let text = combined_output(&out);
         if out.status == Some(0) && out.stdout.contains("ARTHAS_OK") {
             let _ = host::notify(NotificationLevel::Info, "Arthas Pack", "Tool kit initialization successful");
-            self.push_op_log("info", &format!("Arthas tool pack ready on host #{host_id}"));
+            self.push_op_log_i18n("info", format!("Arthas tool pack ready on host #{host_id}"), format!("Arthas 工具包已在主机 #{host_id} 就绪"));
             Ok(json!({ "ready": true, "message": "Tool kit initialization successful" }))
         } else {
             let _ = host::notify(NotificationLevel::Error, "Arthas Pack", "Tool kit initialization failed");
@@ -491,7 +495,11 @@ impl EasyDeploy {
         self.hot.http_port = port;
         self.hot.save();
         let _ = host::notify(NotificationLevel::Info, "Arthas", &format!("Attach process [{pid}] successful"));
-        self.push_op_log("info", &format!("Attach process [{pid}] successful, http port {port}"));
+        self.push_op_log_i18n(
+            "info",
+            format!("Attach process [{pid}] successful, http port {port}"),
+            format!("附加进程 [{pid}] 成功，HTTP 端口 {port}"),
+        );
         Ok(json!({ "attached": true, "already": false, "httpPort": port }))
     }
 
@@ -566,7 +574,11 @@ impl EasyDeploy {
         self.hot.http_port = port;
         self.hot.save();
         let _ = host::notify(NotificationLevel::Info, "Arthas", "Class update successfully");
-        self.push_op_log("info", &format!("Class update successfully: {} -> {remote_file}", target.class_name));
+        self.push_op_log_i18n(
+            "info",
+            format!("Class update successfully: {} -> {remote_file}", target.class_name),
+            format!("类更新成功：{} -> {remote_file}", target.class_name),
+        );
         Ok(json!({
             "message": "Class update successfully",
             "className": target.class_name,

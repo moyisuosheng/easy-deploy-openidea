@@ -51,6 +51,12 @@ fn roots_script() -> String {
     )
 }
 
+fn home_script() -> String {
+    format!(
+        "$ErrorActionPreference='Stop'; $h=$env:USERPROFILE; if(-not $h){{$h=$env:HOME}}; $j=ConvertTo-Json -InputObject ([pscustomobject]@{{path=$h}}) -Compress; {OUT}"
+    )
+}
+
 /// One local entry returned by the PowerShell fallback.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PsEntry {
@@ -257,6 +263,18 @@ pub fn roots() -> Result<Vec<(String, String)>, String> {
     Ok(parse_roots(&value))
 }
 
+/// Resolves the user's home directory (`USERPROFILE` / `HOME`) to an absolute
+/// path. Used to expand `~` in the local SFTP pane so every returned entry path
+/// is absolute and can be used directly by upload/download.
+pub fn home() -> Result<String, String> {
+    let value = run(&home_script(), "")?;
+    let path = value.get("path").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+    if path.is_empty() {
+        return Err("USERPROFILE/HOME 为空".to_owned());
+    }
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,7 +285,7 @@ mod tests {
         for script in [stat_script(), list_script(), walk_script()] {
             assert!(script.contains(FS_PATH_ENV));
         }
-        for script in [stat_script(), list_script(), walk_script(), roots_script()] {
+        for script in [stat_script(), list_script(), walk_script(), roots_script(), home_script()] {
             assert!(!script.contains("D:\\Downloads"));
         }
         assert!(list_script().contains("notDir"));

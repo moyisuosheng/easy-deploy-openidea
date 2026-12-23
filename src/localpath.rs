@@ -240,8 +240,13 @@ pub fn now_millis() -> u64 {
 /// wall-clock times in logs.
 static TZ_OFFSET_MINUTES: AtomicI32 = AtomicI32::new(i32::MIN);
 
+/// Optional manual timezone (minutes east of UTC) from the plugin settings.
+/// `i32::MIN` means "auto": use the offset reported by the webview.
+static TZ_OVERRIDE_MINUTES: AtomicI32 = AtomicI32::new(i32::MIN);
+
 /// Records the local timezone offset (minutes east of UTC, clamped to the
-/// real-world range UTC-12:00 .. UTC+14:00).
+/// real-world range UTC-12:00 .. UTC+14:00). This is the machine/IDE timezone
+/// reported by the panel; a manual setting override still wins.
 pub fn set_tz_offset(minutes: i32) {
     TZ_OFFSET_MINUTES.store(minutes.clamp(-14 * 60, 14 * 60), Ordering::Relaxed);
 }
@@ -251,8 +256,29 @@ pub fn clear_tz_offset() {
     TZ_OFFSET_MINUTES.store(i32::MIN, Ordering::Relaxed);
 }
 
-/// The reported local timezone offset in minutes east of UTC, if any.
+/// Sets the manual timezone override from the plugin settings (`None` = auto,
+/// follow the timezone reported by the panel / Run configuration page).
+pub fn set_tz_override(minutes: Option<i32>) {
+    let v = match minutes {
+        Some(m) => m.clamp(-14 * 60, 14 * 60),
+        None => i32::MIN,
+    };
+    TZ_OVERRIDE_MINUTES.store(v, Ordering::Relaxed);
+}
+
+/// The manual timezone override in minutes east of UTC, if any.
+pub fn tz_override() -> Option<i32> {
+    let v = TZ_OVERRIDE_MINUTES.load(Ordering::Relaxed);
+    if v == i32::MIN { None } else { Some(v) }
+}
+
+/// The effective timezone offset in minutes east of UTC: the manual override
+/// when set, otherwise the offset reported by the panel / Run configuration
+/// webview (`None` until one of them has reported it).
 pub fn tz_offset() -> Option<i32> {
+    if let Some(v) = tz_override() {
+        return Some(v);
+    }
     let v = TZ_OFFSET_MINUTES.load(Ordering::Relaxed);
     if v == i32::MIN { None } else { Some(v) }
 }
@@ -391,5 +417,31 @@ mod tests {
             Some(v) => set_tz_offset(v),
             None => clear_tz_offset(),
         }
+    }
+
+    #[test]
+    fn manual_timezone_override_wins_over_reported_offset() {
+        set_tz_override(None);
+        set_tz_offset(480);
+        assert_eq!(tz_offset(), Some(480));
+        // A manual setting (e.g. UTC+0) takes precedence over the reported offset.
+        set_tz_override(Some(0));
+        assert_eq!(tz_offset(), Some(0));
+        assert_eq!(format_local(1_700_000_000), "2023-11-14 22:13:20");
+        // The reported offset still updates underneath and is used once the
+        // override returns to auto.
+        set_tz_offset(-300);
+        assert_eq!(tz_offset(), Some(0));
+        set_tz_override(None);
+        assert_eq!(tz_offset(), Some(-300));
+        assert_eq!(format_local(1_700_000_000), "2023-11-14 17:13:20");
+        // Overrides are clamped to the real-world range.
+        set_tz_override(Some(i32::MAX));
+        assert_eq!(tz_offset(), Some(14 * 60));
+        set_tz_override(Some(i32::MIN + 1));
+        assert_eq!(tz_offset(), Some(-14 * 60));
+        set_tz_override(None);
+        clear_tz_offset();
+        assert_eq!(tz_offset(), None);
     }
 }

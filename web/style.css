@@ -255,9 +255,40 @@ label { user-select: none; }
 .list-row .meta { color: var(--fg-muted); font-size: 11px; white-space: nowrap; }
 .icon-dir::before { content: "📁"; font-size: 12px; margin-right: 2px; }
 .icon-file::before { content: "📄"; font-size: 12px; margin-right: 2px; }
+.icon-file.cfg::before { content: "⚙"; }
+.icon-file.script::before { content: "📜"; }
+.icon-file.text::before { content: "📝"; }
+.icon-file.archive::before { content: "🗜"; }
 .icon-link::before { content: "🔗"; font-size: 12px; margin-right: 2px; }
 .entry-size { width: 68px; text-align: right; }
 .entry-perm { width: 58px; text-align: right; font-family: var(--mono); font-size: 11px; }
+.tree-chevron {
+  width: 16px; height: 16px; flex: 0 0 16px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--fg-muted); line-height: 0; cursor: pointer; border-radius: 3px; user-select: none;
+}
+.tree-chevron svg { display: block; width: 16px; height: 16px; pointer-events: none; }
+.tree-chevron:hover { background: var(--bg-hover); color: var(--fg); }
+.tree-chevron.leaf { visibility: hidden; cursor: default; }
+.tree-children { display: block; }
+.tree-children .pane-msg { padding-left: 38px; }
+.tree-row { border-bottom: none; min-height: 24px; padding-top: 2px; padding-bottom: 2px; gap: 4px; }
+.tree-row .tree-chevron { margin-right: 0; }
+.tree-msg { padding-top: 3px; padding-bottom: 3px; }
+.tree-icon {
+  width: 16px; height: 16px; flex: 0 0 16px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--fg-muted);
+}
+.tree-icon svg { display: block; width: 16px; height: 16px; }
+.tree-icon.folder { color: #8a97ab; }
+.tree-icon.cfg { color: #4b8fd6; }
+.tree-icon.json { color: #5aa469; }
+.tree-icon.script { color: #5d7b8c; }
+.tree-icon.text { color: #7b8794; }
+.tree-icon.archive { color: #b08245; }
+.tree-icon.code { color: #8266c9; }
+.tree-icon.java { color: #d16a4b; }
+.tree-icon.image { color: #4a9d75; }
+.tree-icon.link { color: var(--accent); }
 
 /* --- Console ----------------------------------------------------------- */
 
@@ -270,7 +301,25 @@ label { user-select: none; }
   min-height: 32px;
   max-height: 46vh;
 }
+.console.manual { max-height: none; }
+.console.collapsed { height: auto !important; max-height: 46vh !important; }
 .console.collapsed .console-body { display: none; }
+/* Drag handle at the top edge of the task console: adjusts its height. */
+.console-resizer {
+  flex: 0 0 auto; height: 10px;
+  display: flex; align-items: center; justify-content: center;
+  cursor: row-resize; user-select: none; touch-action: none;
+  background: var(--bg-elevated);
+}
+.console-resizer::after {
+  content: ""; width: 36px; height: 3px; border-radius: 2px;
+  background: var(--border);
+  transition: background .12s ease, width .12s ease;
+}
+.console-resizer:hover::after, .console-resizer:focus-visible::after { background: var(--accent); width: 52px; }
+.console-resizer:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; border-radius: 3px; }
+.console.collapsed .console-resizer { display: none; }
+body.console-resizing, body.console-resizing * { cursor: row-resize !important; user-select: none !important; }
 .console-head {
   display: flex; align-items: center; gap: 4px;
   padding: 2px 6px; min-height: 30px; flex: 0 0 auto;
@@ -403,13 +452,39 @@ label { user-select: none; }
 
 /* --- SFTP -------------------------------------------------------------- */
 
+/* The SFTP tab fills the main area; its two panes share the height by a single
+   divider (flex-grow ratio, default 50/50) at any container size. */
+#tab-sftp:not(.hidden) { display: flex; flex-direction: column; overflow: auto; padding-bottom: 8px; }
+#tab-sftp > .toolbar { flex: 0 0 auto; margin-bottom: 8px; }
+.sftp-panes { flex: 1 1 auto; min-height: 300px; display: flex; flex-direction: column; gap: 0; margin-bottom: 0; }
+.sftp-panes .pane { flex: 1 1 0; min-height: 0; margin-bottom: 0; }
+.sftp-panes .pane-list { flex: 1 1 auto; min-height: 0; }
+/* Single divider between the remote and local panes: drag to change their
+   height ratio, double-click to restore 50/50. */
+.sftp-splitter {
+  flex: 0 0 auto; height: 10px;
+  display: flex; align-items: center; justify-content: center;
+  cursor: row-resize; user-select: none; touch-action: none;
+  background: transparent;
+}
+.sftp-splitter::after {
+  content: ""; width: 36px; height: 3px; border-radius: 2px;
+  background: var(--border);
+  transition: background .12s ease, width .12s ease;
+}
+.sftp-splitter:hover::after, .sftp-splitter:focus-visible::after { background: var(--accent); width: 52px; }
+.sftp-splitter:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; border-radius: 3px; }
+body.sftp-resizing, body.sftp-resizing * { cursor: row-resize !important; user-select: none !important; }
+
 .pane { border: 1px solid var(--border); border-radius: 7px; margin-bottom: 8px; overflow: hidden; display: flex; flex-direction: column; }
-.pane-head { display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: var(--bg-elevated); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-.pane-head .pane-title { font-weight: 600; font-size: 12px; white-space: nowrap; }
+.pane-head { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: var(--bg-elevated); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.pane-head .pane-title { font-weight: 600; font-size: 12px; white-space: nowrap; min-width: 26px; }
 .pane-head input.path-input { flex: 1 1 120px; min-width: 0; font-family: var(--mono); font-size: 12px; min-height: 24px; padding: 1px 6px; }
-.pane-tools { display: flex; align-items: center; gap: 3px; padding: 3px 6px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); flex-wrap: wrap; background: var(--bg); }
-.pane-list { max-height: 210px; min-height: 90px; overflow: auto; }
+.pane-tools { flex: 0 0 auto; display: flex; align-items: center; gap: 3px; padding: 3px 6px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); flex-wrap: wrap; background: var(--bg); }
+.pane-list { min-height: 0; overflow: auto; }
 .pane-list .list-row { cursor: pointer; user-select: none; }
+.pane-list:focus { outline: none; }
+.pane-list:focus-visible { outline: none; }
 .pane-msg { padding: 8px; color: var(--fg-muted); font-size: 12px; }
 .pane-msg.err { color: var(--danger); }
 

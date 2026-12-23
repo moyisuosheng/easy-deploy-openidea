@@ -27,7 +27,7 @@ use crate::ssh_args::Purpose;
 use crate::store::{Settings, SessionSecrets, UiPrefs};
 use base64::Engine as _;
 use openidea_plugin::views::{Body, View, ViewEvent, Viewport, Views};
-use openidea_plugin::{host, Context, Error, Event, Invocation, LogLevel, Plugin};
+use openidea_plugin::{host, Context, Error, Event, EventKind, Invocation, LogLevel, Plugin};
 use serde_json::{json, Value};
 use std::time::Instant;
 
@@ -102,6 +102,11 @@ impl EasyDeploy {
         }
     }
 
+    /// Whether the IDE UI language is Chinese (`zh`, `zh-CN`, `zh-TW`, …).
+    fn locale_is_zh() -> bool {
+        host::locale().to_ascii_lowercase().starts_with("zh")
+    }
+
     /// Appends a line to the panel console (non-job operations).
     pub fn push_op_log(&mut self, level: &str, text: &str) {
         self.log_seq += 1;
@@ -112,6 +117,21 @@ impl EasyDeploy {
             self.op_log.drain(0..n);
         }
         let _ = host::post_view_message(VIEW_ID, &json!({"op": "op-log", "line": line}).to_string());
+    }
+
+    /// Appends a localized line to the panel operation log: `zh` when the IDE
+    /// UI language is Chinese, `en` otherwise. The IDE's language is read when
+    /// the line is produced so it follows a language change immediately.
+    pub fn push_op_log_i18n(&mut self, level: &str, en: String, zh: String) {
+        let text = if Self::locale_is_zh() { zh } else { en };
+        self.push_op_log(level, &text);
+    }
+
+    /// Reloads the IDE settings and applies the configured default timezone
+    /// (the manual setting overrides the timezone reported by the webviews).
+    fn reload_settings(&mut self) {
+        self.settings = Settings::load();
+        localpath::set_tz_override(self.settings.timezone_offset());
     }
 
     /// Whether the IDE (and therefore the plugin's private directory) runs on Windows.
@@ -271,6 +291,20 @@ impl EasyDeploy {
         let limit = (self.settings.history_path_size as usize).min(100);
         Self::trim_history(&mut self.ui.remote_history, limit);
         Self::trim_history(&mut self.ui.local_history, limit);
+        if let Some(r) = self.ui.sftp_split_ratio {
+            if !r.is_finite() {
+                self.ui.sftp_split_ratio = None;
+            } else if !(0.15..=0.85).contains(&r) {
+                self.ui.sftp_split_ratio = Some(r.clamp(0.15, 0.85));
+            }
+        }
+        if let Some(h) = self.ui.console_height {
+            if h == 0 {
+                self.ui.console_height = None;
+            } else if h > 4000 {
+                self.ui.console_height = Some(4000);
+            }
+        }
     }
 
     fn trim_history(list: &mut Vec<String>, limit: usize) {
@@ -320,6 +354,10 @@ impl EasyDeploy {
             "ui": self.ui,
             "sshpass": sshpass,
             "locale": host::locale(),
+            // Effective timezone offset (minutes east of UTC) for timestamps
+            // the panel renders itself: the manual Default timezone setting
+            // when configured, else the machine offset reported by the page.
+            "effectiveTzOffset": localpath::tz_offset(),
             "runConfigs": store::load_run_configs(),
             "projectRoot": self.project_root_of(ctx),
             "jobs": jobs,
@@ -478,7 +516,8 @@ impl EasyDeploy {
                 // The panel / Run config webview reports the machine's local
                 // timezone (minutes east of UTC) once on load; WASI has no
                 // timezone database, so the engine needs it to render local
-                // wall-clock timestamps in logs.
+                // wall-clock timestamps in logs. A manual timezone in the
+                // plugin settings still takes precedence (see tz_offset()).
                 let minutes = msg
                     .get("offsetMinutes")
                     .and_then(|v| v.as_f64())
@@ -486,9 +525,12 @@ impl EasyDeploy {
                     .ok_or_else(|| OpError::invalid("缺少参数：offsetMinutes"))?;
                 let clamped = minutes.clamp(-14 * 60, 14 * 60) as i32;
                 localpath::set_tz_offset(clamped);
-                Ok(json!({ "offsetMinutes": clamped }))
+                Ok(json!({ "offsetMinutes": clamped, "effectiveMinutes": localpath::tz_offset() }))
             }
-            "ready" | "refresh" => Ok(self.state_json(ctx)),
+            "ready" | "refresh" => {
+                self.reload_settings();
+                Ok(self.state_json(ctx))
+            }
             "save-ui" => {
                 let prefs: UiPrefs = serde_json::from_value(msg.get("prefs").cloned().unwrap_or(Value::Null))
                     .map_err(|e| OpError::invalid(format!("界面状态格式错误：{e}")))?;
@@ -524,7 +566,7 @@ impl EasyDeploy {
                 self.persist()?;
                 self.ui.selected_host = Some(saved.id);
                 store::save_ui(&self.ui);
-                self.push_op_log("info", &format!("Host saved: {}", saved.label()));
+                self.push_op_log_i18n("info", format!("Host saved: {}", saved.label()), format!("主机已保存：{}", saved.label()));
                 Ok(self.state_json(ctx))
             }
             "delete-host" => {
@@ -539,7 +581,7 @@ impl EasyDeploy {
                     self.persist()?;
                     self.sanitize_ui();
                     store::save_ui(&self.ui);
-                    self.push_op_log("info", &format!("Host #{id} removed"));
+                    self.push_op_log_i18n("info", format!("Host #{id} removed"), format!("主机 #{id} 已删除"));
                 }
                 Ok(self.state_json(ctx))
             }
@@ -548,7 +590,7 @@ impl EasyDeploy {
                     .map_err(|e| OpError::invalid(format!("命令数据格式错误：{e}")))?;
                 let saved = self.cfg.save_command(cmd).map_err(OpError::invalid)?;
                 self.persist()?;
-                self.push_op_log("info", &format!("Command saved: {}", saved.title));
+                self.push_op_log_i18n("info", format!("Command saved: {}", saved.title), format!("命令已保存：{}", saved.title));
                 Ok(self.state_json(ctx))
             }
             "delete-command" => {
@@ -563,7 +605,7 @@ impl EasyDeploy {
                     .map_err(|e| OpError::invalid(format!("上传配置数据格式错误：{e}")))?;
                 let saved = self.cfg.save_profile(profile).map_err(OpError::invalid)?;
                 self.persist()?;
-                self.push_op_log("info", &format!("Upload profile saved: {}", saved.name));
+                self.push_op_log_i18n("info", format!("Upload profile saved: {}", saved.name), format!("上传配置已保存：{}", saved.name));
                 Ok(self.state_json(ctx))
             }
             "delete-profile" => {
@@ -582,7 +624,7 @@ impl EasyDeploy {
                 self.persist()?;
                 self.ui.selected_group = Some(saved.id);
                 store::save_ui(&self.ui);
-                self.push_op_log("info", &format!("Deploy group saved: {}", saved.name));
+                self.push_op_log_i18n("info", format!("Deploy group saved: {}", saved.name), format!("部署分组已保存：{}", saved.name));
                 Ok(self.state_json(ctx))
             }
             "delete-group" => {
@@ -636,7 +678,7 @@ impl EasyDeploy {
                 self.ui.selected_group = None;
                 store::clear_run_configs();
                 store::save_ui(&self.ui);
-                self.push_op_log("warn", "All Easy Deploy configuration was cleaned");
+                self.push_op_log_i18n("warn", "All Easy Deploy configuration was cleaned".into(), "已清空全部 Easy Deploy 配置".into());
                 Ok(self.state_json(ctx))
             }
             "set-secret" => {
@@ -946,7 +988,26 @@ impl EasyDeploy {
     }
 
     fn op_list_local(&mut self, msg: &Value) -> Result<Value, OpError> {
-        let raw = msg.get("path").and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
+        let raw_input = msg.get("path").and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
+        // `~` / `~/sub` / `~\sub` resolve to the user's home directory so the
+        // returned paths are absolute and can be passed straight to upload/download.
+        let raw = if raw_input == "~" || raw_input.starts_with("~/") || raw_input.starts_with("~\\") {
+            if !self.can_run_powershell() {
+                return Err(OpError::msg(
+                    "local_home_failed",
+                    "无法解析用户主目录 ~：请授予 process:powershell 权限，或在路径栏输入绝对路径。",
+                ));
+            }
+            let home = localfs::home()
+                .map_err(|e| OpError::msg("local_home_failed", format!("无法解析用户主目录：{e}")))?;
+            if raw_input == "~" {
+                home
+            } else {
+                localpath::join(&home, &raw_input[2..])
+            }
+        } else {
+            raw_input
+        };
         let show_hidden = self.settings.sftp_show_hidden;
         if raw.is_empty() {
             // Windows drive letters first; on Unix-like systems this is empty
@@ -1115,7 +1176,11 @@ impl EasyDeploy {
         if out.status != Some(0) {
             return Err(OpError::msg("failed", format!("删除失败：{}", text_tail(&format!("{} {}", out.stdout, out.stderr), 400))));
         }
-        self.push_op_log("info", &format!("Deleted {} remote path(s) on host #{host_id}", normalized.len()));
+        self.push_op_log_i18n(
+            "info",
+            format!("Deleted {} remote path(s) on host #{host_id}", normalized.len()),
+            format!("已在主机 #{host_id} 删除 {} 个远端路径", normalized.len()),
+        );
         Ok(json!({ "deleted": normalized.len() }))
     }
 
@@ -1170,7 +1235,7 @@ impl EasyDeploy {
         if out.status != Some(0) {
             return Err(OpError::msg("sftp_failed", format!("下载失败：{}", friendly_sftp_error(&format!("{} {}", out.stdout, out.stderr)))));
         }
-        self.push_op_log("info", &format!("Downloaded {count} item(s) to {local_dir}"));
+        self.push_op_log_i18n("info", format!("Downloaded {count} item(s) to {local_dir}"), format!("已下载 {count} 项到 {local_dir}"));
         Ok(json!({ "count": count, "localDir": local_dir }))
     }
 
@@ -1189,7 +1254,7 @@ impl EasyDeploy {
         let data = base64::engine::general_purpose::STANDARD.encode(&encrypted);
         let file_name = format!("EasyDeploy@{PLUGIN_VERSION}.json");
         let hosts = exported.host_infos.len();
-        self.push_op_log("info", &format!("Exported configuration: {hosts} host(s)"));
+        self.push_op_log_i18n("info", format!("Exported configuration: {hosts} host(s)"), format!("已导出配置：{hosts} 个主机"));
         Ok(json!({
             "fileName": file_name,
             "dataBase64": data,
@@ -1227,10 +1292,14 @@ impl EasyDeploy {
         self.persist()?;
         self.sanitize_ui();
         store::save_ui(&self.ui);
-        self.push_op_log(
+        self.push_op_log_i18n(
             "info",
-            &format!(
+            format!(
                 "Imported configuration: {} host(s), {} command(s), {} upload profile(s), {} tag(s)",
+                summary.servers, summary.commands, summary.profiles, summary.tags
+            ),
+            format!(
+                "已导入配置：{} 个主机、{} 个命令、{} 个上传配置、{} 个标签",
                 summary.servers, summary.commands, summary.profiles, summary.tags
             ),
         );
@@ -1243,7 +1312,8 @@ impl Plugin for EasyDeploy {
     fn activate(&mut self, ctx: &Context) -> Result<(), Error> {
         self.caps = ctx.capabilities.clone();
         self.cfg = store::load_config();
-        self.settings = Settings::load();
+        self.reload_settings();
+        let _ = host::subscribe(EventKind::SettingsChanged);
         self.ui = store::load_ui();
         self.hot = HotState::load();
         self.saved_secrets = vault::SavedSecrets::load();
@@ -1273,12 +1343,25 @@ impl Plugin for EasyDeploy {
 
     fn handle_events(&mut self, events: &[Event], ctx: &Invocation) {
         let mut tick = false;
+        let mut settings_changed = false;
         for e in events {
-            if let Event::Timer(id) = e {
-                if id == TICK_TIMER {
-                    tick = true;
-                }
+            match e {
+                Event::Timer(id) if id == TICK_TIMER => tick = true,
+                Event::Other { kind, .. } if kind == "settings-changed" => settings_changed = true,
+                _ => {}
             }
+        }
+        if settings_changed {
+            self.reload_settings();
+            let _ = host::post_view_message(
+                VIEW_ID,
+                &json!({
+                    "op": "settings-changed",
+                    "settings": self.settings,
+                    "effectiveTzOffset": localpath::tz_offset(),
+                })
+                .to_string(),
+            );
         }
         if tick {
             self.tick_jobs(ctx);
@@ -1418,6 +1501,22 @@ mod tests {
         assert!(p.cfg.ssh_servers.is_empty());
         assert_eq!(p.settings.transfer_mode, "sftp");
         assert!(p.pending_import.is_none());
+    }
+
+    #[test]
+    fn op_log_follows_ide_language() {
+        let mock = openidea_plugin::mock::MockHost::install();
+        let mut p = EasyDeploy::default();
+        mock.set_locale("zh-CN");
+        p.push_op_log_i18n("info", "Host saved: demo".into(), "主机已保存：demo".into());
+        assert_eq!(p.op_log.last().map(|l| l.text.as_str()), Some("主机已保存：demo"));
+        assert!(EasyDeploy::locale_is_zh());
+        mock.set_locale("en-US");
+        p.push_op_log_i18n("info", "Host saved: demo".into(), "主机已保存：demo".into());
+        assert_eq!(p.op_log.last().map(|l| l.text.as_str()), Some("Host saved: demo"));
+        assert!(!EasyDeploy::locale_is_zh());
+        mock.set_locale("zh-TW");
+        assert!(EasyDeploy::locale_is_zh());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 id = "moyisuosheng.easy-deploy"
 name = "Easy Deploy"
-version = "1.5.6"
+version = "1.5.7"
 description = "One-click SSH deployment for OpenIDEA: host book with proxy chains, reusable commands, upload profiles (SFTP/SCP, regex entries, exclude suffixes, pre/post commands), parallel deploy groups, SFTP panel, encrypted import/export and Arthas hot reload — a functional counterpart of the easy-deploy IntelliJ plugin, driven by your system OpenSSH client."
 authors = ["moyisuosheng"]
 license = "MIT"
@@ -8,6 +8,51 @@ homepage = "https://github.com/moyisuosheng/easy-deploy-openidea"
 categories = ["tools"]
 icon = "icons/easy-deploy.svg"
 change-notes = """
+1.5.7 — SFTP pane redesign: both panes now mirror OpenIDEA's Remote Host tree:
+- The local pane now uses the exact same tree as the remote pane: same path bar
+  (Parent ↑ / Home ~ / path input / Go), same tools row (project root, drive
+  roots, Browse…, Refresh, Collapse All), same tree rows (16px SVG chevron +
+  icon + name, no size column, directories-first natural sort, indented per
+  depth), and the same interaction model — click selects, Ctrl/Cmd+click toggles
+  multi-selection, Shift+click selects a range, chevron or double-click expands
+  or collapses folders inline with lazy loading and cached children, collapse
+  cascades to descendants, Refresh reloads the root and every expanded folder
+  while keeping expanded state and selections, keyboard navigation (↑/↓,
+  Home/End, ←/→, Enter). Drive roots appear as tree rows; double-clicking a
+  drive enters it as the new local root. Local `~` resolves to the user's home
+  directory (via PowerShell on Windows) so every local path stays absolute.
+- Both pane toolbars gained Refresh + Collapse All; the top toolbar keeps only
+  the host selector and Connect / Disconnect. The Upload Selected button moved
+  to the local pane toolbar (Download Selected stays with the remote pane) and
+  the bottom hint line was removed so the panes use the full SFTP area.
+- SFTP uses a single divider between the remote and local panes (ratio-based,
+  default 50/50 and always filling the SFTP area): drag it to change the split
+  (each pane keeps at least 120px; adapts to container size), double-click to
+  restore 50/50, or focus it and use Up/Down (Shift for larger steps) / Home.
+  The ratio persists as `sftpSplitRatio` (empty = 50/50).
+- The bottom task console gained a draggable handle on its top edge: drag to
+  resize (120px up to window height - 200px, max 900px), double-click or Home
+  to reset, Up/Down to fine-tune; the height persists as `consoleHeight`
+  (hidden while the console is collapsed). The ambiguous “输出” chip in the task
+  bar is renamed to “操作日志” (panel operation log: upload/download/delete/
+  terminal and other panel actions).
+- Fixed folder and file rows having different heights (the hidden chevron
+  placeholder used the generic `empty` class, which picked up the empty-state
+  padding); rows now share the same 24px height.
+- Directory rows show a chevron; clicking it expands/collapses inline and
+  lazily loads children (cached). Collapsing a node also collapses all expanded
+  descendants. Double-clicking a directory toggles expand/collapse (not root
+  navigation); double-clicking a remote file downloads it.
+- Rows show 16px SVG chevrons/icons (folder + config/JSON/script/text/archive/
+  code/Java/image) without permission/size columns, indented per depth.
+- Creating/renaming/deleting/chmod on the remote tree refreshes it the same way.
+- Panel operation log entries are localized: when OpenIDEA's UI language is
+  Chinese, "Host saved / Command saved / Downloaded … / Exported … / Arthas …"
+  lines are printed in Chinese; English stays for other languages.
+- New "Default timezone" setting (Interface): Auto follows the machine/IDE
+  timezone reported by the panel, or pick a fixed UTC offset (UTC, UTC+08:00,
+  …). It overrides the reported offset for all log timestamps ("Finished at",
+  operation log) and takes effect as soon as the setting changes.
 1.5.6 — SFTP interaction change: single-clicking a row (file or directory) now
 only selects it (Ctrl/Cmd+click toggles multi-selection); double-clicking a
 directory enters it, and double-clicking a remote file still selects and
@@ -110,7 +155,7 @@ wasm = "dist/plugin.wasm"
 activation = ["on-command:*", "on-view:easy-deploy.panel", "on-view:easy-deploy-run"]
 
 [capabilities]
-required = ["storage", "project.read"]
+required = ["storage", "project.read", "events"]
 optional = [
     "process:ssh",
     "process:scp",
@@ -127,6 +172,7 @@ optional = [
 [capabilities.reasons]
 "storage" = "保存主机、命令、上传配置、部署分组、界面偏好以及热更新工具位置。"
 "project.read" = "读取当前项目的文件索引，用于按相对路径上传项目内的构建产物、查找已编译的 class 文件以及本地窗格的回退浏览。"
+"events" = "订阅 IDE 的事件：设置变更（settings-changed）时立即重新加载插件设置并应用默认时区；定时器事件驱动部署/上传任务进度刷新。"
 "process:ssh" = "调用系统 OpenSSH 客户端（ssh）连接远程主机：执行部署命令、上传前/后置命令、连接测试、Arthas 热更新以及打开交互式终端。"
 "process:scp" = "当设置中的传输方式选择 SCP 时，调用系统 scp 客户端上传文件。"
 "process:sftp" = "当设置中的传输方式选择 SFTP（默认）时，调用系统 sftp 客户端按批处理脚本上传文件、浏览远程目录以及下载文件。"
