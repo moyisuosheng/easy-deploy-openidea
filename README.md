@@ -494,7 +494,7 @@ OpenIDEA 的 SDK（`run.wit`，API 1.25）只提供 `upsert-configuration` / `op
 - 本机装有 OpenIDEA 0.1.62（数据目录 `%APPDATA%\ai.l0ng.openidea`）；v1.1.0 已通过 GUI 实际安装并运行了上传任务（见上表），后续版本（包括 id 改为 `moyisuosheng.easy-deploy` 的 v1.4.0 / v1.5.2 / v1.5.4 / v1.5.5 / v1.5.6 / v1.5.7 签名包）尚未重新安装验证。`plugin.toml` 的字段、能力、设置 schema、菜单命令引用、`runConfigTypes` 声明是参照 IDE 0.1.62 源码规则（`ui_points.rs`、`manifest.rs`、`runConfigForm.tsx` 等）逐项核对的；运行配置与上传配置弹窗的表单逻辑用无头 Chrome 模拟桥接做了交互测试，但 `openidea.runConfig` 真实宿主桥接、Before launch 与 `prepareCommand` 返回等待命令的完整链路尚未在 IDE 中实际运行。
 - WSL 验证中的 WSL 内命令由用户在 `docker-desktop` 终端执行（本工具环境禁止直接调用 `wsl.exe`）；SSH / SFTP / SCP 均由 Windows OpenSSH 客户端真实发起。`docker-desktop` 是 Docker Desktop 的内部发行版，更新 / 重置 Docker Desktop 可能清掉其中的 sshd 配置与 `/tmp/ceshi`。
 - 尚未通过 IDE 面板验证：Arthas 热更新下载（阿里云 / Maven 网络能力）、部署分组 / 命令任务在 IDE 内的流式日志与通知、导入导出文件对话框、DPAPI 实际加解密（见第 6 节第 10 条）、**v1.3.0 运行配置在 IDE 中的完整链路**（Run/Debug Configurations 对话框渲染、Before launch Maven 任务、`prepareCommand`、Run 控制台日志与退出码、`process:powershell` 等待脚本）、**v1.4.0 上传进度条在 IDE 面板中的实际日志刷新、跨网络大文件探针节奏**以及 **v1.5.0 上传配置前置 / 后置开关的实际执行链路**（包括旧配置迁移与主工具栏图标变化）。建议在 IDE 中的验证顺序：审核权限（确认 `fs.read:~` 与 `process:powershell`）→ 主机（密码 / 记住密码 / 测试连接）→ 命令执行 → 上传配置（编辑弹窗中勾选前置 / 后置“使用本次上传的远端目录作为工作目录”并保存；旧配置重新保存确认开关预填；上传一个 ≥1 MiB 文件观察 `[########------------]` 进度条，或上传 `D:\Downloads\…exe`）→ 并行分组 → **运行配置：添加 Easy Deploy 类型 → 添加部署项 → Before launch 添加 Run Maven Goal（如 `clean package`）→ Run 并检查控制台日志与退出码** → 导出 / 导入 → 热更新。
-- 插件市场上架：注册表 PR #968（1.5.2 + 1.5.4）已于 2026-12-21 合并，1.5.4 已进入市场索引；v1.5.7 的注册表 PR #1032 已于 2026-12-23 合并；**v1.5.8 将提交新的注册表 PR（见 §8.1）**，需等待 `l0ng-ai/openidea-plugins` 维护者审核合并后才会出现在 设置 → 插件 → Available 中（在此之前本地安装请用未签名包）。
+- 插件市场上架：注册表 PR #968（1.5.2 + 1.5.4）已于 2026-12-21 合并，1.5.4 已进入市场索引；v1.5.7 的注册表 PR #1032 已于 2026-12-23 合并；**v1.5.8 的注册表 PR #1061 已提交（见 §8.1）**，需等待 `l0ng-ai/openidea-plugins` 维护者审核合并后才会出现在 设置 → 插件 → Available 中（在此之前本地安装请用未签名包）。
 
 ---
 
@@ -577,7 +577,7 @@ package = "https://github.com/moyisuosheng/easy-deploy-openidea/releases/downloa
 sha256 = "90458781ca27e0d97102668f4b92d0794e0407c9111cdf435cb0afed0fc59b41"
 ```
 
-（v1.5.8 的条目在发布时追加到注册表 PR 中，见 §8.1。）
+（v1.5.8 的条目已追加到注册表 PR #1061 中，见 §8.1。）
 
 上架规则要点：源码仓库公开且使用开源许可、包由该仓库构建、README 说明每个 `process:` / `net:` / 高风险权限的用途、不包含无法由源码构建的混淆或压缩代码。
 
