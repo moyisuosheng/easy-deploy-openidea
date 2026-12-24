@@ -186,6 +186,50 @@ html, body {
   margin-bottom: 8px;
 }
 .toolbar .grow { flex: 1 1 180px; }
+
+/* Host page tag filter: fixed-width trigger (long names truncate) + bounded,
+   scrollable panel where full tag names wrap. Replaces a native <select> that
+   grew as wide as its longest option and overflowed the panel. */
+.tag-filter { position: relative; flex: 0 0 auto; width: 156px; max-width: 100%; }
+.tag-filter-btn {
+  display: flex; align-items: center; gap: 5px; width: 100%; height: 26px;
+  min-width: 0; padding: 0 5px 0 7px; font: inherit; color: var(--fg);
+  background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius);
+  cursor: pointer; text-align: left;
+}
+.tag-filter-btn:hover { border-color: var(--accent); }
+.tag-filter-btn[aria-expanded="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.tag-filter-btn .tag-dot { flex: 0 0 8px; }
+.tag-filter-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-filter-count { flex: 0 0 auto; color: var(--fg-muted); font-size: 11px; white-space: nowrap; }
+.tag-filter-caret { flex: 0 0 auto; display: inline-flex; color: var(--fg-muted); }
+.tag-filter-caret svg { display: block; width: 14px; height: 14px; }
+.tag-filter-menu {
+  position: absolute; left: 0; top: calc(100% + 3px); z-index: 45;
+  min-width: 240px; width: max-content; max-width: 300px;
+  max-height: 260px; overflow-y: auto; overflow-x: hidden;
+  padding: 4px; background: var(--bg); border: 1px solid var(--border); border-radius: 7px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .16);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.tag-filter-menu.hidden { display: none !important; }
+.tag-filter-item {
+  display: flex; align-items: flex-start; gap: 6px; width: 100%; flex: 0 0 auto;
+  border: 0; background: transparent; color: var(--fg); font: inherit; text-align: left;
+  padding: 4px 7px; border-radius: 5px; cursor: pointer; min-height: 24px;
+}
+.tag-filter-item:hover, .tag-filter-item.active { background: var(--bg-hover); }
+.tag-filter-item.selected { color: var(--accent); font-weight: 600; background: var(--accent-soft); }
+.tag-filter-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tag-filter-check { flex: 0 0 12px; width: 12px; font-size: 11px; line-height: 16px; text-align: center; color: var(--accent); }
+.tag-filter-item.selected .tag-filter-check::before { content: "✓"; }
+.tag-filter-item .tag-dot { flex: 0 0 8px; margin-top: 4px; }
+.tag-filter-item .tag-filter-name {
+  flex: 1 1 auto; min-width: 0; line-height: 16px; text-align: left;
+  white-space: normal; word-break: break-all; overflow-wrap: anywhere;
+}
+.tag-filter-item .tag-filter-count { flex: 0 0 auto; color: var(--fg-muted); font-size: 11px; line-height: 16px; font-weight: 400; white-space: nowrap; }
+.tag-filter-item.selected .tag-filter-count { color: inherit; opacity: .8; }
 input[type="text"], input[type="password"], input[type="number"], input[type="search"], select, textarea {
   font: inherit;
   color: var(--fg);
@@ -205,7 +249,195 @@ label { user-select: none; }
 .field .hint { font-size: 11px; color: var(--fg-muted); }
 .field-row { display: flex; gap: 6px; align-items: center; }
 .field-row > input, .field-row > select { flex: 1 1 auto; min-width: 0; }
+
+/* Tag combobox: themed dropdown listing every configured tag (replaces the
+   unthemeable native datalist popup). */
+.tag-combo { position: relative; display: flex; align-items: stretch; }
+.tag-combo > input { flex: 1 1 auto; min-width: 0; padding-left: 22px; padding-right: 26px; }
+.tag-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.tag-combo-dot {
+  position: absolute; left: 8px; top: 50%; margin-top: -4px; width: 8px; height: 8px;
+  border-radius: 50%; pointer-events: none; z-index: 1;
+}
+.tag-combo-btn {
+  position: absolute; right: 1px; top: 1px; bottom: 1px; width: 24px;
+  display: flex; align-items: center; justify-content: center;
+  border: 0; background: transparent; color: var(--fg-muted); cursor: pointer;
+  padding: 0; border-radius: calc(var(--radius) - 1px);
+}
+.tag-combo-btn:hover { color: var(--fg); background: var(--bg-hover); }
+.tag-combo-btn svg { width: 14px; height: 14px; }
+.tag-combo-menu {
+  position: absolute; left: 0; right: 0; top: calc(100% + 3px); z-index: 40;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 7px;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .16);
+  padding: 3px; max-height: 190px; overflow: auto;
+  display: flex; flex-direction: column; gap: 1px;
+}
+.tag-combo-menu.hidden { display: none !important; }
+.tag-combo-item {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  border: 0; background: transparent; color: var(--fg);
+  font: inherit; text-align: left; padding: 4px 7px; border-radius: 5px;
+  cursor: pointer; min-height: 24px;
+}
+.tag-combo-item::before {
+  content: ""; flex: 0 0 12px; width: 12px; text-align: center;
+  font-size: 11px; color: var(--accent); line-height: 1;
+}
+.tag-combo-item:hover, .tag-combo-item.active { background: var(--bg-hover); }
+.tag-combo-item.selected { color: var(--accent); font-weight: 600; background: var(--accent-soft); }
+.tag-combo-item.selected::before { content: "✓"; }
+
+/* Compact surfaces (host cards, deploy cards, task rows, SFTP host bar,
+   import preview, Manage Tags, Run configuration form) keep tags on a single
+   line and truncate long names with an ellipsis so row heights stay fixed.
+   Only the hover bubble (#tag-tip) and the host-editor tag selector show the
+   full text with wrapping. Every tag is rendered and a layout pass folds
+   whichever don't fit into a "+N" badge (no fixed maximum). */
+.tag-badges { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 3px; min-width: 0; max-width: 100%; vertical-align: middle; overflow: hidden; }
+.tag-badges > .badge.tag {
+  position: relative; display: inline-block; flex: 0 0 auto; min-width: 0;
+  max-width: 112px; line-height: 16px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tag-badges > .badge.tag.tag-hidden { display: none !important; }
+/* Overflow is folded into a "+N" badge with normal spacing (no overlapping
+   layers, so covered badges never show through). */
+.tag-badges.stacked { gap: 3px; }
+.tag-badges > .badge.tag.tag-more {
+  color: var(--fg-muted); background: var(--bg-elevated); border-color: var(--border);
+  padding: 0 6px; z-index: 1;
+}
+.tag-tip {
+  position: fixed; z-index: 9999; max-width: 280px; padding: 6px 8px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .2); pointer-events: none;
+}
+.tag-tip.hidden { display: none !important; }
+.tag-tip-title { font-size: 11px; color: var(--fg-muted); margin-bottom: 4px; }
+.tag-tip-badges { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; }
+.tag-tip-badges .badge.tag {
+  max-width: 240px; display: inline-block; line-height: 16px; text-align: left;
+  white-space: normal; word-break: break-all; overflow-wrap: anywhere;
+}
+
+/* Multi-tag selector in the host editor: a fixed single-line field (selected
+   tags stay on one line, long names ellipsized, overflow folds into "+N")
+   plus a bounded, scrollable panel listing every tag with its full name
+   wrapped. The hover bubble also shows full names. */
+.tag-combo.tag-multi { display: flex; flex-direction: column; align-items: stretch; min-width: 0; max-width: 100%; }
+.tag-multi-box {
+  position: relative; display: flex; align-items: center; flex-wrap: nowrap; gap: 3px;
+  height: 26px; min-height: 26px; min-width: 0; max-width: 100%; padding: 1px 26px 1px 4px;
+  background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.tag-multi-box:focus-within { border-color: var(--accent); }
+.tag-multi-chips { display: flex; flex-wrap: nowrap; align-items: center; gap: 3px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+.tag-multi-chips.empty { display: none; }
+.tag-multi-chips .tag-chip {
+  display: inline-flex; align-items: center; gap: 2px; padding: 0 2px 0 6px;
+  flex: 0 0 auto; min-width: 0; max-width: 108px; height: 18px; line-height: 16px;
+  white-space: nowrap; text-align: left;
+}
+.tag-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-chip-more {
+  flex: 0 0 auto; cursor: pointer; padding: 0 5px; height: 18px; line-height: 16px;
+  color: var(--fg-muted); background: var(--bg-elevated); border-color: var(--border);
+  font-family: inherit; font-size: 11px;
+}
+.tag-chip-more:hover { color: var(--fg); border-color: var(--accent); }
+.tag-multi-chips .tag-chip.tag-hidden, .tag-chip-more.tag-hidden { display: none !important; }
+.tag-chip-x {
+  flex: 0 0 auto;
+  border: 0; background: transparent; color: inherit; cursor: pointer;
+  font: inherit; line-height: 1; padding: 0 1px; opacity: .7; min-height: 0;
+}
+.tag-chip-x:hover { opacity: 1; }
+.tag-multi-box input[type="text"] {
+  flex: 1 1 62px; min-width: 62px; border: 0; background: transparent;
+  padding: 0 2px; min-height: 20px; height: 20px; outline: none; box-shadow: none;
+}
+.tag-multi .tag-combo-btn { right: 1px; top: 1px; bottom: 1px; height: auto; }
+/* Selector panel: bounded height, scrolls, full tag names wrap. */
+.tag-multi .tag-combo-menu { max-height: 228px; padding: 4px; gap: 2px; }
+.tag-combo-item .tag-option-name {
+  flex: 1 1 auto; min-width: 0; line-height: 16px; text-align: left;
+  white-space: normal; word-break: break-all; overflow-wrap: anywhere;
+}
+.tag-combo-item.create { color: var(--accent); }
+.tag-combo-item.create::before { content: "+"; }
+.tag-combo-empty { padding: 4px 7px; }
+.tag-multi .tag-combo-item { align-items: flex-start; flex: 0 0 auto; }
+.tag-multi .tag-combo-item::before { line-height: 16px; }
+.tag-multi .tag-combo-item .tag-dot { margin-top: 4px; }
+
+/* Proxy host picker in the host editor: address + single-line tag badge group
+   (colored badges fold to +N, hover bubble shows all). */
+.host-picker { position: relative; min-width: 0; display: block; }
+.host-picker-btn {
+  display: flex; align-items: center; gap: 5px; width: 100%; height: 26px;
+  min-width: 0; padding: 0 5px 0 7px; font: inherit; color: var(--fg); text-align: left;
+  background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius);
+  cursor: pointer;
+}
+.host-picker-btn:hover { border-color: var(--accent); }
+.host-picker-btn[aria-expanded="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.host-picker-face { display: flex; align-items: center; gap: 5px; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+/* Address keeps a fixed share (capped) so the tag stack width does not change
+   between measuring and folding (otherwise flex shrink steals space back). */
+.host-picker-addr { flex: 0 0 auto; min-width: 0; max-width: 52%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-picker-tags { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; overflow: hidden; }
+.host-picker-tags .tag-badges { flex: 1 1 auto; min-width: 0; }
+.host-picker-tags .badge.tag { max-width: 68px; }
+.host-picker-caret { flex: 0 0 auto; display: inline-flex; color: var(--fg-muted); }
+.host-picker-caret svg { display: block; width: 14px; height: 14px; }
+.host-picker-menu { left: 0; right: 0; max-height: 224px; padding: 4px; gap: 2px; overflow-y: auto; overflow-x: hidden; }
+.host-picker-item {
+  display: flex; align-items: center; gap: 5px; width: 100%; flex: 0 0 auto;
+  min-height: 24px; padding: 3px 7px; border: 0; border-radius: 5px;
+  background: transparent; color: var(--fg); font: inherit; text-align: left; cursor: pointer;
+}
+.host-picker-item:hover, .host-picker-item:focus-visible { background: var(--bg-hover); }
+.host-picker-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.host-picker-item.selected { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.host-picker-check { flex: 0 0 12px; width: 12px; font-size: 11px; line-height: 16px; text-align: center; color: var(--accent); }
+.host-picker-item.selected .host-picker-check::before { content: "✓"; }
+.host-picker-item .host-picker-tags { flex: 1 1 auto; }
+
+/* Inline rename in Manage Tags. */
+.tag-rename-input { flex: 1 1 90px; min-width: 0; min-height: 24px; padding: 1px 6px; font-size: 12px; }
+
+/* Tag management modal: per-tag color picker + preset palette. */
+.tag-manage-list { display: flex; flex-direction: column; gap: 4px; }
+.tag-manage-row {
+  display: flex; align-items: center; gap: 6px; padding: 4px 6px; min-width: 0;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--bg-elevated);
+}
+.tag-manage-row > .badge.tag {
+  flex: 0 1 auto; min-width: 0; max-width: 100%; line-height: 16px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tag-manage-row > .muted.small { flex: 0 0 auto; white-space: nowrap; }
+.tag-manage-row > .btn, .tag-manage-row > .tag-color-btn { flex: 0 0 auto; }
+.tag-manage-row > .spacer { flex: 1 1 0; min-width: 0; }
+.tag-color-btn { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; cursor: pointer; }
+.tag-color-input {
+  width: 26px; height: 24px; padding: 2px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-input); cursor: pointer; min-height: 0; appearance: none; -webkit-appearance: none;
+}
+.tag-color-input::-webkit-color-swatch-wrapper { padding: 0; }
+.tag-color-input::-webkit-color-swatch { border: 0; border-radius: 3px; }
+.tag-color-btn:hover .tag-color-input { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.tag-palette { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.tag-palette-swatch {
+  width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent;
+  padding: 0; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .1);
+}
+.tag-palette-swatch:hover { transform: scale(1.1); }
+.tag-palette-swatch.active { border-color: var(--fg); box-shadow: 0 0 0 2px var(--bg); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.grid2 > * { min-width: 0; }
 @media (max-width: 420px) { .grid2 { grid-template-columns: 1fr; } }
 
 .section-title { font-weight: 600; color: var(--fg-strong); margin: 10px 0 6px; display: flex; align-items: center; gap: 6px; }
@@ -241,6 +473,16 @@ label { user-select: none; }
 .card-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 5px; }
 .card.clickable { cursor: pointer; }
 .card.host-row { display: flex; flex-direction: column; }
+/* Host card header: address on the left, proxy + auth badges pinned right on
+   the same fixed line; tags always live on their own full-width row below. */
+.host-head { flex-wrap: nowrap; min-width: 0; }
+.host-head .host-addr { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-head > .badge { flex: 0 0 auto; }
+.host-head > .host-proxy { margin-left: auto; min-width: 0; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-head > .host-auth { margin-left: auto; }
+.host-head > .host-proxy + .host-auth { margin-left: 0; }
+.host-tag-row { display: flex; align-items: center; min-width: 0; max-width: 100%; margin-top: 3px; }
+.host-tag-row > .tag-badges { flex: 1 1 auto; min-width: 0; max-width: 100%; }
 
 .list { border: 1px solid var(--border); border-radius: 7px; overflow: hidden; background: var(--bg); }
 .list-row {
@@ -353,7 +595,10 @@ body.console-resizing, body.console-resizing * { cursor: row-resize !important; 
 .target-row:hover { background: var(--bg-hover); }
 .target-row.active { background: var(--bg-selected); }
 .target-row .t-name { flex: 0 1 auto; max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.target-row .t-host { color: var(--fg-muted); flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.target-row .t-host { color: var(--fg-muted); flex: 1 1 auto; min-width: 0; overflow: hidden; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.target-row .t-host-name { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.target-row .t-host-tags { min-width: 0; flex: 0 1 auto; display: inline-flex; align-items: center; overflow: hidden; }
+.target-row .t-host-tags .tag-badges { flex-wrap: nowrap; max-width: 100%; }
 /* Scoped under .target-row so the task-list mini progress bar does not
    clobber log lines whose level is "progress" (class "ln progress"). */
 .target-row .progress { width: 64px; height: 5px; border-radius: 3px; background: var(--border); overflow: hidden; flex: 0 0 auto; }
@@ -433,7 +678,7 @@ body.console-resizing, body.console-resizing * { cursor: row-resize !important; 
   font-weight: 600; color: var(--fg-strong); flex: 0 0 auto;
 }
 .modal-head .m-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.modal-body { padding: 10px 12px; overflow: auto; flex: 1 1 auto; min-height: 0; }
+.modal-body { padding: 10px 12px; overflow: auto; flex: 1 1 auto; min-height: 0; min-width: 0; }
 .modal-foot {
   display: flex; align-items: center; justify-content: flex-end; gap: 6px;
   padding: 8px 12px; border-top: 1px solid var(--border);
@@ -479,6 +724,29 @@ body.sftp-resizing, body.sftp-resizing * { cursor: row-resize !important; user-s
 .pane { border: 1px solid var(--border); border-radius: 7px; margin-bottom: 8px; overflow: hidden; display: flex; flex-direction: column; }
 .pane-head { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: var(--bg-elevated); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .pane-head .pane-title { font-weight: 600; font-size: 12px; white-space: nowrap; min-width: 26px; }
+/* Host bar inside the remote SFTP pane: host selector | tags | Connect/Disconnect.
+   The selector and the tag area split the free width by a draggable ratio; the
+   Connect/Disconnect button keeps its own width and never participates. */
+.pane-hostbar {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: 4px 6px;
+  background: var(--bg-elevated); border-bottom: 1px solid var(--border);
+}
+.pane-hostbar > select { min-width: 0; height: 24px; font-size: 12px; }
+.pane-hostbar > .btn { flex: 0 0 auto; }
+.hostbar-splitter {
+  flex: 0 0 7px; align-self: stretch; position: relative; cursor: col-resize;
+  border-radius: 3px; touch-action: none;
+}
+.hostbar-splitter::after {
+  content: ""; position: absolute; left: 3px; top: 3px; bottom: 3px; width: 1px;
+  border-radius: 1px; background: var(--border); transition: background .12s ease;
+}
+.hostbar-splitter:hover::after, .hostbar-splitter:focus-visible::after { background: var(--accent); }
+.hostbar-splitter:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+body.hostbar-resizing, body.hostbar-resizing * { cursor: col-resize !important; user-select: none !important; }
+.pane-hostbar .pane-host-tags { display: flex; align-items: center; min-width: 0; overflow: hidden; }
+.pane-hostbar .pane-host-tags .tag-badges { flex: 1 1 auto; min-width: 0; max-width: 100%; flex-wrap: nowrap; }
+.pane-hostbar .pane-host-tags .badge.tag { max-width: 84px; }
 .pane-head input.path-input { flex: 1 1 120px; min-width: 0; font-family: var(--mono); font-size: 12px; min-height: 24px; padding: 1px 6px; }
 .pane-tools { flex: 0 0 auto; display: flex; align-items: center; gap: 3px; padding: 3px 6px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); flex-wrap: wrap; background: var(--bg); }
 .pane-list { min-height: 0; overflow: auto; }

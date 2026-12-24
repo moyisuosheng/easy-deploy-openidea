@@ -344,6 +344,10 @@ pub struct UiPrefs {
     pub local_history: Vec<String>,
     /// SFTP remote/local split ratio (0..1, remote share); absent = 50/50 auto.
     pub sftp_split_ratio: Option<f64>,
+    /// SFTP host-bar split ratio (0..1, host-selector share of the host bar);
+    /// absent = 0.85 (85% selector / 15% tag area). The Connect/Disconnect
+    /// button is not part of the split.
+    pub sftp_host_ratio: Option<f64>,
     /// Height (px) of the bottom task console when manually resized; absent = default.
     pub console_height: Option<u32>,
 }

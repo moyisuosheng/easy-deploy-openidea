@@ -193,7 +193,7 @@ impl EasyDeploy {
                     "ip": s.ip,
                     "port": s.port,
                     "username": s.username,
-                    "tag": s.tag,
+                    "tags": s.tags,
                     "description": s.description,
                 })
             })
@@ -224,6 +224,8 @@ impl EasyDeploy {
         json!({
             "servers": servers,
             "profiles": profiles,
+            // Tag colors (`tag -> #rrggbb`) so the form can draw colored tag badges.
+            "tagColors": self.cfg.tag_colors,
             // The IDE's UI language as a BCP 47 tag (`en`, `zh-CN`, ...); the
             // embedded form follows it so its labels match the host dialog.
             "locale": host::locale(),

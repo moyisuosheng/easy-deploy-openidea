@@ -298,6 +298,13 @@ impl EasyDeploy {
                 self.ui.sftp_split_ratio = Some(r.clamp(0.15, 0.85));
             }
         }
+        if let Some(r) = self.ui.sftp_host_ratio {
+            if !r.is_finite() {
+                self.ui.sftp_host_ratio = None;
+            } else if !(0.05..=0.95).contains(&r) {
+                self.ui.sftp_host_ratio = Some(r.clamp(0.05, 0.95));
+            }
+        }
         if let Some(h) = self.ui.console_height {
             if h == 0 {
                 self.ui.console_height = None;
@@ -646,17 +653,61 @@ impl EasyDeploy {
             }
             "add-tag" => {
                 let tag = arg_string(msg, "tag")?;
-                if tag.trim().is_empty() {
+                let t = tag.trim();
+                if t.is_empty() {
                     return Err(OpError::invalid("标签不能为空。"));
                 }
-                self.cfg.add_tag(tag);
+                if model::is_reserved_tag_name(t) {
+                    return Err(OpError::invalid("“无标签 / Untagged”是系统保留名称，不能用作标签名。"));
+                }
+                if self.cfg.server_tags.iter().any(|x| x == t) {
+                    return Err(OpError::invalid(format!("标签“{t}”已存在。")));
+                }
+                let color = msg.get("color").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+                let color = match color {
+                    Some(c) => Some(model::normalize_tag_color(c).ok_or_else(|| OpError::invalid("标签颜色格式错误（应为 #RRGGBB）。"))?),
+                    None => None,
+                };
+                self.cfg.add_tag(t);
+                if let Some(c) = color {
+                    if self.cfg.server_tags.iter().any(|x| x == t) {
+                        self.cfg.set_tag_color(t, &c);
+                    }
+                }
+                self.cfg.normalize();
+                self.persist()?;
+                Ok(self.state_json(ctx))
+            }
+            "rename-tag" => {
+                let tag = arg_string(msg, "tag")?;
+                let new_tag = arg_string(msg, "newTag")?;
+                match self.cfg.rename_tag(tag, new_tag) {
+                    Ok(()) => {
+                        self.persist()?;
+                        Ok(self.state_json(ctx))
+                    }
+                    Err(model::TagError::Empty) => Err(OpError::invalid("标签名不能为空。")),
+                    Err(model::TagError::Reserved) => {
+                        Err(OpError::invalid("“无标签 / Untagged”是系统保留名称，不能用作标签名。"))
+                    }
+                    Err(model::TagError::NotFound) => Err(OpError::not_found(format!("标签“{}”不存在。", tag.trim()))),
+                    Err(model::TagError::Exists) => Err(OpError::invalid(format!("标签“{}”已存在。", new_tag.trim()))),
+                }
+            }
+            "set-tag-color" => {
+                let tag = arg_string(msg, "tag")?;
+                let color = arg_string(msg, "color")?;
+                let c = model::normalize_tag_color(color).ok_or_else(|| OpError::invalid("标签颜色格式错误（应为 #RRGGBB）。"))?;
+                if !self.cfg.set_tag_color(tag, &c) {
+                    return Err(OpError::not_found(format!("标签“{}”不存在。", tag.trim())));
+                }
                 self.persist()?;
                 Ok(self.state_json(ctx))
             }
             "remove-tag" => {
                 let tag = arg_string(msg, "tag")?;
-                if tag.trim() == model::DEFAULT_TAG {
-                    return Err(OpError::invalid("默认标签（Default）不能删除。"));
+                if tag.trim().is_empty() {
+                    return Err(OpError::invalid("标签不能为空。"));
                 }
                 self.cfg.remove_tag(tag);
                 self.persist()?;
@@ -1493,6 +1544,26 @@ mod tests {
         sort_local_entries(&mut v);
         let names: Vec<&str> = v.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["Adir", "zdir", "a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn sftp_host_ratio_allows_extreme_widths_but_stays_sane() {
+        let mut p = EasyDeploy::default();
+        // Wide panels can shrink the tag area to its 90px minimum (~0.89 selector share);
+        // that value must survive a save/load round-trip.
+        p.ui.sftp_host_ratio = Some(0.89);
+        p.sanitize_ui();
+        assert_eq!(p.ui.sftp_host_ratio, Some(0.89));
+        // The remote/local split keeps its own 0.15..=0.85 window.
+        p.ui.sftp_split_ratio = Some(0.89);
+        p.sanitize_ui();
+        assert_eq!(p.ui.sftp_split_ratio, Some(0.85));
+        p.ui.sftp_host_ratio = Some(0.99);
+        p.sanitize_ui();
+        assert_eq!(p.ui.sftp_host_ratio, Some(0.95));
+        p.ui.sftp_host_ratio = Some(f64::NAN);
+        p.sanitize_ui();
+        assert_eq!(p.ui.sftp_host_ratio, None);
     }
 
     #[test]

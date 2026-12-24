@@ -1,6 +1,6 @@
 id = "moyisuosheng.easy-deploy"
 name = "Easy Deploy"
-version = "1.5.7"
+version = "1.5.8"
 description = "One-click SSH deployment for OpenIDEA: host book with proxy chains, reusable commands, upload profiles (SFTP/SCP, regex entries, exclude suffixes, pre/post commands), parallel deploy groups, SFTP panel, encrypted import/export and Arthas hot reload — a functional counterpart of the easy-deploy IntelliJ plugin, driven by your system OpenSSH client."
 authors = ["moyisuosheng"]
 license = "MIT"
@@ -8,6 +8,71 @@ homepage = "https://github.com/moyisuosheng/easy-deploy-openidea"
 categories = ["tools"]
 icon = "icons/easy-deploy.svg"
 change-notes = """
+1.5.8 — GitHub Labels style tags (multi-label, colors, rename, untagged):
+- Tags are now GitHub-Labels style: every host can carry any number of tags
+  (`tags` array; replaces the single `tag` field). A host without tags shows a
+  gray "无标签" badge in Chinese UI and "Untagged" in other UI languages; the
+  virtual label follows the IDE language everywhere (host cards, filter, host
+  editor, Manage Tags row, deploy / run-configuration cards, task rows, import
+  preview, SFTP host bar tag area and the Run configuration form).
+- Long tag lists fold by available width (no fixed maximum): every tag shows
+  when it fits and only the overflow collapses into a "+N" badge with normal
+  spacing (no overlapping layers) across host cards, deploy / run-configuration
+  cards, task rows, import preview, SFTP host bar, Manage Tags and the Run
+  configuration form. Those compact surfaces keep every badge on a single line
+  and truncate long tag names with an ellipsis so row heights stay fixed; only
+  the hover bubble (and the host-editor selector panel below) wrap full tag
+  text.
+- SFTP host bar: the host selector and Connect / Disconnect now live inside the
+  remote pane (the top toolbar and its "主机" label are gone). The tag area sits
+  between the selector and the button; selector and tag area split the free
+  width by a draggable ratio (default 85/15: selector 85%, tag area 15%, each
+  side keeps at least 90px while dragging; double-click resets to the default,
+  Left/Right keys adjust, persisted as `sftpHostRatio`), while Connect /
+  Disconnect keeps its own width. Host selector options no longer repeat tag
+  names.
+- Host editor: single-line tag field + full selector panel. Selected tags show
+  as colored chips on one fixed-height line (long names ellipsized, × removes,
+  overflow folds into "+N" while keeping room for the inline input); hovering
+  the chips opens the bubble with every selected tag wrapped in full, and
+  clicking the field or "+N" opens a bounded, scrollable panel listing every
+  real tag (colored dot + checkmark + full name wrapped; no "无标签 / Untagged"
+  row — leaving every tag unselected means untagged). Supports filtering,
+  creating a new tag by typing a name (Enter), keyboard
+  Up/Down/Enter/Escape/Backspace and outside-click close. New hosts start
+  untagged; an empty tag library shows a hint in the panel.
+- Tags carry a color (`tagColors` in the configuration): the Manage Tags dialog
+  shows a color picker per tag plus a 12-color preset palette when adding a tag,
+  and existing tags can be recolored at any time. Colors render on host cards,
+  Manage Tags, host editor chips/menu, import preview, task target rows, deploy
+  / run-configuration cards, the Run configuration form and the SFTP host bar
+  tag area (badges of the selected host). Colors survive export/import.
+- Manage Tags: inline rename (✎ or Enter to save, Esc to cancel; renaming to an
+  existing tag is rejected like GitHub Labels), delete (removes the tag from
+  every host), and the untagged row is kept as a read-only row. "无标签" /
+  "Untagged" are reserved names and cannot be created or renamed to.
+- Host editor proxy picker: the proxy field is now a custom host picker that
+  shows the address plus a single-line colored tag badge group (overflow folds
+  to +N, hover bubble lists every tag) in both the trigger and the bounded,
+  scrollable option list; the value is kept in a hidden input, supports
+  keyboard Up/Down/Esc and preserves the picked proxy on save. Options no
+  longer carry a native title repeating the tag list (the address shows a
+  tooltip only when truncated; tags use the themed hover bubble). Fixed the
+  inverted "命令成功退出码" hint: an SSH command succeeds only when its exit code
+  equals this value (default 0; any other code is a failure).
+- Host cards: the header line is fixed (address on the left, proxy + auth
+  badge pinned to the right) and tags always own the full-width row below, so
+  the password / key badge and the card height no longer move around depending
+  on tag length.
+- Host list: multiple badges per host and a custom tag filter dropdown
+  (fixed-width 156px trigger with colored dot + truncated label + count, plus a
+  bounded 300x260 scrollable panel where full tag names wrap; counts per tag,
+  selected checkmark, localized "无标签 (N)" / "Untagged (N)" option, keyboard
+  Up/Down/Esc and outside-click close). A native <select> no longer stretches
+  the toolbar with long tag names.
+- There is no built-in Default tag any more: a fresh configuration and "Clean
+  All Configuration" leave the tag library empty. Old configurations are not
+  migrated.
 1.5.7 — SFTP pane redesign: both panes now mirror OpenIDEA's Remote Host tree:
 - The local pane now uses the exact same tree as the remote pane: same path bar
   (Parent ↑ / Home ~ / path input / Go), same tools row (project root, drive

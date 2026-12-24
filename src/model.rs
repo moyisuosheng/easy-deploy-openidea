@@ -8,7 +8,53 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, HashSet};
 
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const DEFAULT_TAG: &str = "Default";
+/// Names reserved for the virtual "untagged" state (Chinese / English UI).
+pub const UNTAGGED_TAG_ZH: &str = "无标签";
+pub const UNTAGGED_TAG_EN: &str = "Untagged";
+/// Fallback palette for tags that have no explicit color yet.
+pub const TAG_PALETTE: [&str; 12] = [
+    "#3574f0", "#16a34a", "#d97706", "#dc2626", "#7c3aed", "#0891b2",
+    "#db2777", "#65a30d", "#ea580c", "#4f46e5", "#0d9488", "#9333ea",
+];
+
+/// Deterministic fallback color for the tag at `index` in `serverTags`.
+pub fn default_tag_color(index: usize) -> String {
+    TAG_PALETTE[index % TAG_PALETTE.len()].to_owned()
+}
+
+/// Whether `tag` is one of the reserved names used for the virtual untagged
+/// state ("无标签" / "Untagged"); real tags may not use these names.
+pub fn is_reserved_tag_name(tag: &str) -> bool {
+    let t = tag.trim();
+    t == UNTAGGED_TAG_ZH || t.eq_ignore_ascii_case(UNTAGGED_TAG_EN)
+}
+
+/// Error returned by `Config::rename_tag`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagError {
+    Empty,
+    Reserved,
+    NotFound,
+    Exists,
+}
+
+/// Validates a tag color (`#RRGGBB` or `#RGB`) and returns it lower-cased as
+/// `#rrggbb`. Anything else yields `None`.
+pub fn normalize_tag_color(color: &str) -> Option<String> {
+    let t = color.trim().to_ascii_lowercase();
+    if !t.starts_with('#') {
+        return None;
+    }
+    let hex = &t[1..];
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hex.len() {
+        6 => Some(t),
+        3 => Some(format!("#{}{}{}{}{}{}", &hex[0..1], &hex[0..1], &hex[1..2], &hex[1..2], &hex[2..3], &hex[2..3])),
+        _ => None,
+    }
+}
 pub const DEFAULT_SSH_PORT: u16 = 22;
 pub const AUTH_PASSWORD: u8 = 1;
 pub const AUTH_PRIVATE_KEY: u8 = 2;
@@ -37,6 +83,10 @@ fn null_or_bool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
 
 fn null_or_string<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
+fn null_or_vec<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(Option::<Vec<String>>::deserialize(d)?.unwrap_or_default())
 }
 
 /// Generates a short unique-ish identifier (uid) without external crates.
@@ -91,8 +141,10 @@ pub struct SshServer {
     pub port: u16,
     #[serde(deserialize_with = "null_or_string")]
     pub username: String,
-    #[serde(deserialize_with = "null_or_string")]
-    pub tag: String,
+    /// Tags attached to this host (GitHub-Labels style: any number, possibly
+    /// none = untagged). Replaces the single `tag` field of older versions.
+    #[serde(deserialize_with = "null_or_vec")]
+    pub tags: Vec<String>,
     #[serde(deserialize_with = "null_or_string")]
     pub description: String,
     pub proxy: Option<i32>,
@@ -148,8 +200,9 @@ impl SshServer {
 
     pub fn label(&self) -> String {
         let mut s = format!("{}@{}", self.username, self.address());
-        if !self.tag.trim().is_empty() {
-            s.push_str(&format!(" [{}]", self.tag.trim()));
+        let tags: Vec<&str> = self.tags.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
+        if !tags.is_empty() {
+            s.push_str(&format!(" [{}]", tags.join(", ")));
         }
         if !self.description.trim().is_empty() {
             s.push_str(&format!(" - {}", self.description.trim()));
@@ -391,6 +444,10 @@ pub struct ExportConfig {
     pub version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_tags: Option<Vec<String>>,
+    /// Optional tag colors (`tag -> #rrggbb`); absent in exports from older
+    /// versions and from the original IntelliJ plugin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag_colors: Option<HashMap<String, String>>,
     pub host_infos: Vec<HostInfo>,
 }
 
@@ -400,7 +457,7 @@ pub struct ExportConfig {
 pub struct ImportHostPreview {
     pub address: String,
     pub username: String,
-    pub tag: String,
+    pub tags: Vec<String>,
     pub description: String,
     pub commands: usize,
     pub profiles: usize,
@@ -414,6 +471,9 @@ pub struct ImportPreview {
     pub version: String,
     pub options: ExportOptions,
     pub server_tags: Vec<String>,
+    /// Tag colors carried by the imported file (`tag -> #rrggbb`), used to
+    /// preview the imported tags with their colors.
+    pub tag_colors: HashMap<String, String>,
     pub hosts: Vec<ImportHostPreview>,
     pub total_commands: usize,
     pub total_profiles: usize,
@@ -441,6 +501,9 @@ pub struct Config {
     pub commands: Vec<Command>,
     pub upload_profiles: Vec<UploadProfile>,
     pub server_tags: Vec<String>,
+    /// Colors of the server tags (`tag -> #rrggbb`), shown as colored badges
+    /// in the panel, host editor, task list and run configuration form.
+    pub tag_colors: HashMap<String, String>,
     pub deploy_groups: Vec<DeployGroup>,
 }
 
@@ -453,14 +516,12 @@ impl Config {
         let mut tags = Vec::new();
         for t in self.server_tags.drain(..) {
             let t = t.trim().to_owned();
-            if !t.is_empty() && seen.insert(t.clone()) {
+            if !t.is_empty() && !is_reserved_tag_name(&t) && seen.insert(t.clone()) {
                 tags.push(t);
             }
         }
-        if tags.is_empty() {
-            tags.push(DEFAULT_TAG.to_owned());
-        }
         self.server_tags = tags;
+        let mut colors = std::mem::take(&mut self.tag_colors);
 
         // servers: ids, ports, auth, tags
         let mut next = 1;
@@ -486,15 +547,38 @@ impl Config {
             if s.uid.trim().is_empty() {
                 s.uid = new_uid(s.id as u64);
             }
-            s.tag = s.tag.trim().to_owned();
-            if s.tag.is_empty() {
-                s.tag = DEFAULT_TAG.to_owned();
+            // Tags: trim, drop empty/reserved names, de-duplicate and make
+            // sure every tag used by a host exists in the tag library.
+            let mut cleaned: Vec<String> = Vec::new();
+            for raw in s.tags.drain(..) {
+                let t = raw.trim().to_owned();
+                if t.is_empty() || is_reserved_tag_name(&t) {
+                    continue;
+                }
+                if !cleaned.iter().any(|x| x == &t) {
+                    cleaned.push(t);
+                }
             }
-            if !self.server_tags.contains(&s.tag) {
-                self.server_tags.push(s.tag.clone());
+            for t in &cleaned {
+                if !self.server_tags.contains(t) {
+                    let color = default_tag_color(self.server_tags.len());
+                    self.server_tags.push(t.clone());
+                    colors.entry(t.clone()).or_insert(color);
+                }
             }
+            s.tags = cleaned;
         }
         // keep the original order of tags, appended unknown tags keep their order
+
+        // tag colors: keep only known tags, validate values and give every tag
+        // a deterministic palette color when none (or an invalid one) is stored.
+        colors.retain(|k, _| self.server_tags.iter().any(|t| t == k));
+        let mut normalized = HashMap::new();
+        for (i, t) in self.server_tags.iter().enumerate() {
+            let color = colors.get(t).and_then(|c| normalize_tag_color(c)).unwrap_or_else(|| default_tag_color(i));
+            normalized.insert(t.clone(), color);
+        }
+        self.tag_colors = normalized;
 
         // proxies: drop dangling, self and cyclic references
         let mut live: HashMap<i32, Option<i32>> = self.ssh_servers.iter().map(|s| (s.id, s.proxy)).collect();
@@ -644,7 +728,6 @@ impl Config {
     pub fn save_server(&mut self, mut server: SshServer) -> Result<SshServer, String> {
         server.ip = server.ip.trim().to_owned();
         server.username = server.username.trim().to_owned();
-        server.tag = server.tag.trim().to_owned();
         server.description = server.description.trim().to_owned();
         server.pem_private_key = server.pem_private_key.trim().to_owned();
         if server.ip.is_empty() {
@@ -660,9 +743,21 @@ impl Config {
         if server.auth_type != AUTH_PASSWORD && server.auth_type != AUTH_PRIVATE_KEY {
             server.auth_type = AUTH_PASSWORD;
         }
-        if server.tag.is_empty() {
-            server.tag = DEFAULT_TAG.to_owned();
+        // Tags: trim, reject the reserved untagged names, drop blanks/duplicates.
+        let mut cleaned: Vec<String> = Vec::new();
+        for raw in &server.tags {
+            let t = raw.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if is_reserved_tag_name(t) {
+                return Err(format!("Tag name \"{t}\" is reserved"));
+            }
+            if !cleaned.iter().any(|x| x == t) {
+                cleaned.push(t.to_owned());
+            }
         }
+        server.tags = cleaned;
         if server.is_key_auth() && server.pem_private_key.is_empty() {
             return Err("Private key path is required for private key authentication".into());
         }
@@ -705,8 +800,12 @@ impl Config {
             }
             *slot = server.clone();
         }
-        if !self.server_tags.contains(&server.tag) {
-            self.server_tags.push(server.tag.clone());
+        for t in &server.tags {
+            if !self.server_tags.contains(t) {
+                let color = default_tag_color(self.server_tags.len());
+                self.server_tags.push(t.clone());
+                self.tag_colors.entry(t.clone()).or_insert(color);
+            }
         }
         Ok(server)
     }
@@ -918,44 +1017,96 @@ impl Config {
         true
     }
 
-    /// Adds a tag if it is new and not blank.
+    /// Adds a tag if it is new, not blank and not a reserved untagged name,
+    /// giving it the next palette color.
     pub fn add_tag(&mut self, tag: &str) -> bool {
         let t = tag.trim();
-        if t.is_empty() || self.server_tags.iter().any(|x| x == t) {
+        if t.is_empty() || is_reserved_tag_name(t) || self.server_tags.iter().any(|x| x == t) {
             return false;
         }
+        let color = default_tag_color(self.server_tags.len());
         self.server_tags.push(t.to_owned());
+        self.tag_colors.entry(t.to_owned()).or_insert(color);
         true
     }
 
-    /// Removes a tag; hosts using it move to the default tag. The default tag
-    /// itself cannot be removed.
+    /// Renames an existing tag in place (keeping its position and color) and
+    /// updates every host that uses it. Renaming to an existing tag is
+    /// rejected (GitHub Labels behaviour: names are unique).
+    pub fn rename_tag(&mut self, old: &str, new: &str) -> Result<(), TagError> {
+        let old = old.trim();
+        let new = new.trim();
+        if new.is_empty() {
+            return Err(TagError::Empty);
+        }
+        if is_reserved_tag_name(new) {
+            return Err(TagError::Reserved);
+        }
+        let Some(pos) = self.server_tags.iter().position(|t| t == old) else {
+            return Err(TagError::NotFound);
+        };
+        if old == new {
+            return Ok(());
+        }
+        if self.server_tags.iter().any(|t| t == new) {
+            return Err(TagError::Exists);
+        }
+        self.server_tags[pos] = new.to_owned();
+        let color = self.tag_colors.remove(old).unwrap_or_else(|| default_tag_color(pos));
+        self.tag_colors.insert(new.to_owned(), color);
+        for s in self.ssh_servers.iter_mut() {
+            let mut out: Vec<String> = Vec::with_capacity(s.tags.len());
+            for t in s.tags.drain(..) {
+                let mapped = if t == old { new.to_owned() } else { t };
+                if !out.contains(&mapped) {
+                    out.push(mapped);
+                }
+            }
+            s.tags = out;
+        }
+        Ok(())
+    }
+
+    /// Sets the color (`#rrggbb` / `#rgb`) of an existing tag.
+    pub fn set_tag_color(&mut self, tag: &str, color: &str) -> bool {
+        let t = tag.trim();
+        if !self.server_tags.iter().any(|x| x == t) {
+            return false;
+        }
+        let Some(c) = normalize_tag_color(color) else {
+            return false;
+        };
+        self.tag_colors.insert(t.to_owned(), c);
+        true
+    }
+
+    /// Removes any tag; the tag is stripped from every host that uses it
+    /// (hosts left without any tag are shown as 无标签 / Untagged). The tag
+    /// list may end up empty.
     pub fn remove_tag(&mut self, tag: &str) -> bool {
         let tag = tag.trim();
-        if tag.is_empty() || tag == DEFAULT_TAG {
+        if tag.is_empty() {
             return false;
         }
         let existed = self.server_tags.iter().any(|t| t == tag);
         self.server_tags.retain(|t| t != tag);
-        if self.server_tags.is_empty() {
-            self.server_tags.push(DEFAULT_TAG.to_owned());
-        }
+        self.tag_colors.remove(tag);
         for s in self.ssh_servers.iter_mut() {
-            if s.tag == tag {
-                s.tag = DEFAULT_TAG.to_owned();
-            }
+            s.tags.retain(|t| t != tag);
         }
         existed
     }
 
-    /// Removes every host, command, upload profile and deploy group and resets
-    /// the tags (easy-deploy's "Clean All Configuration").
+    /// Removes every host, command, upload profile, deploy group and tag
+    /// (easy-deploy's "Clean All Configuration"). The tag library is left
+    /// empty: there is no built-in Default tag any more.
     pub fn clean(&mut self) {
         self.ssh_servers.clear();
         self.commands.clear();
         self.upload_profiles.clear();
         self.deploy_groups.clear();
-        self.server_tags = vec![DEFAULT_TAG.to_owned()];
+        self.server_tags.clear();
+        self.tag_colors.clear();
     }
 
     // ----- import / export -----
@@ -985,6 +1136,16 @@ impl Config {
             options: options.clone(),
             version: PLUGIN_VERSION.to_owned(),
             server_tags: if options.server_tags { Some(self.server_tags.clone()) } else { None },
+            tag_colors: if options.server_tags {
+                let mut colors = HashMap::new();
+                for (i, t) in self.server_tags.iter().enumerate() {
+                    let color = self.tag_colors.get(t).and_then(|c| normalize_tag_color(c)).unwrap_or_else(|| default_tag_color(i));
+                    colors.insert(t.clone(), color);
+                }
+                Some(colors)
+            } else {
+                None
+            },
             host_infos,
         }
     }
@@ -1000,10 +1161,18 @@ impl Config {
                 if incoming.options.upload_profile { info.upload_profiles.as_ref().map_or(0, |v| v.len()) } else { 0 };
             total_commands += cmds;
             total_profiles += profs;
+            let mut tags: Vec<String> = Vec::new();
+            for raw in &info.server.tags {
+                let t = raw.trim();
+                if t.is_empty() || is_reserved_tag_name(t) || tags.iter().any(|x| x == t) {
+                    continue;
+                }
+                tags.push(t.to_owned());
+            }
             hosts.push(ImportHostPreview {
                 address: format!("{}:{}", info.server.ip.trim(), if info.server.port == 0 { DEFAULT_SSH_PORT } else { info.server.port }),
                 username: info.server.username.trim().to_owned(),
-                tag: info.server.tag.trim().to_owned(),
+                tags,
                 description: info.server.description.trim().to_owned(),
                 commands: cmds,
                 profiles: profs,
@@ -1015,6 +1184,7 @@ impl Config {
             version: incoming.version.clone(),
             options: incoming.options.clone(),
             server_tags: incoming.server_tags.clone().unwrap_or_default(),
+            tag_colors: incoming.tag_colors.clone().unwrap_or_default(),
             hosts,
             total_commands,
             total_profiles,
@@ -1032,6 +1202,13 @@ impl Config {
                 for t in tags {
                     if self.add_tag(t) {
                         summary.tags += 1;
+                    }
+                }
+            }
+            if let Some(colors) = &incoming.tag_colors {
+                for (tag, color) in colors {
+                    if let Some(c) = normalize_tag_color(color) {
+                        self.set_tag_color(tag, &c);
                     }
                 }
             }
@@ -1064,12 +1241,19 @@ impl Config {
             if server.auth_type != AUTH_PASSWORD && server.auth_type != AUTH_PRIVATE_KEY {
                 server.auth_type = AUTH_PASSWORD;
             }
-            server.tag = server.tag.trim().to_owned();
-            if server.tag.is_empty() {
-                server.tag = DEFAULT_TAG.to_owned();
+            let mut cleaned: Vec<String> = Vec::new();
+            for raw in &server.tags {
+                let t = raw.trim();
+                if t.is_empty() || is_reserved_tag_name(t) || cleaned.iter().any(|x| x == t) {
+                    continue;
+                }
+                cleaned.push(t.to_owned());
             }
-            if !self.server_tags.contains(&server.tag) {
-                self.server_tags.push(server.tag.clone());
+            server.tags = cleaned;
+            for t in &server.tags {
+                if !self.server_tags.contains(t) {
+                    self.server_tags.push(t.clone());
+                }
             }
             if let Some(proxy) = server.proxy {
                 pending_proxies.push((server.id, proxy));
@@ -1161,6 +1345,7 @@ mod tests {
             .save_server(SshServer {
                 ip: "10.0.0.1".into(),
                 username: "root".into(),
+                tags: vec!["Default".into()],
                 auth_type: AUTH_PASSWORD,
                 ..Default::default()
             })
@@ -1169,6 +1354,7 @@ mod tests {
             .save_server(SshServer {
                 ip: "10.0.0.2".into(),
                 username: "deploy".into(),
+                tags: vec!["Default".into()],
                 proxy: Some(a.id),
                 auth_type: AUTH_PRIVATE_KEY,
                 pem_private_key: "~/.ssh/id_ed25519".into(),
@@ -1409,7 +1595,7 @@ mod tests {
             "serverTags": ["Prod"],
             "hostInfos": [{
                 "server": {"id": 5, "uid": "u5", "ip": "10.1.1.1", "port": 2222, "username": "app",
-                           "password": null, "tag": "Prod", "description": null, "proxy": 99,
+                           "password": null, "tags": ["Prod"], "description": null, "proxy": 99,
                            "authType": 2, "pemPrivateKey": "/keys/id_rsa", "successCommandExitCode": 0},
                 "commands": [{"id": 8, "uid": "c8", "sshId": 5, "title": "t", "dir": "/tmp", "content": "echo hi", "sharable": null, "useUploadPath": true}],
                 "uploadProfiles": [{"id": 3, "uid": "p3", "name": "p", "sshId": 5, "file": "/tmp/a", "exclude": null,
@@ -1429,6 +1615,7 @@ mod tests {
         assert_eq!(s.pem_private_key, "/keys/id_rsa");
         assert_eq!(s.proxy, None);
         assert!(cfg.server_tags.contains(&"Prod".to_owned()));
+        assert_eq!(s.tags, vec!["Prod".to_owned()]);
         assert_eq!(cfg.command(1).unwrap().sharable, false);
         let p = cfg.profile(1).unwrap();
         assert_eq!(p.command_id, Some(1));
@@ -1484,19 +1671,138 @@ mod tests {
     }
 
     #[test]
+    fn tag_colors_default_validate_and_export() {
+        assert_eq!(normalize_tag_color("#A1B2C3"), Some("#a1b2c3".to_owned()));
+        assert_eq!(normalize_tag_color("#abc"), Some("#aabbcc".to_owned()));
+        assert_eq!(normalize_tag_color("red"), None);
+        assert_eq!(normalize_tag_color("#12345"), None);
+        assert_eq!(normalize_tag_color("#gggggg"), None);
+        let mut cfg = sample_config();
+        cfg.normalize();
+        assert_eq!(cfg.tag_colors.get("Default").map(String::as_str), Some(TAG_PALETTE[0]));
+        assert!(cfg.add_tag("测试"));
+        assert_eq!(cfg.tag_colors.get("测试").map(String::as_str), Some(TAG_PALETTE[1]));
+        assert!(!cfg.add_tag("测试"));
+        assert!(cfg.set_tag_color("测试", "#12abEF"));
+        assert_eq!(cfg.tag_colors.get("测试").map(String::as_str), Some("#12abef"));
+        assert!(!cfg.set_tag_color("测试", "bad"));
+        assert!(!cfg.set_tag_color("nope", "#112233"));
+        // Export keeps the custom color; import restores it for new tags.
+        let exported = cfg.export(&ExportOptions::default());
+        assert_eq!(exported.tag_colors.as_ref().and_then(|m| m.get("测试")).map(String::as_str), Some("#12abef"));
+        let mut other = Config::default();
+        other.import(&exported);
+        assert_eq!(other.tag_colors.get("测试").map(String::as_str), Some("#12abef"));
+        // Removing a tag drops its color; cleaning empties tags and colors.
+        assert!(cfg.remove_tag("测试"));
+        assert!(!cfg.tag_colors.contains_key("测试"));
+        cfg.clean();
+        assert!(cfg.server_tags.is_empty());
+        assert!(cfg.tag_colors.is_empty());
+        // Invalid/unknown stored colors are repaired by normalize().
+        cfg.server_tags = vec!["Default".into(), "测试".into()];
+        cfg.tag_colors.insert("Default".into(), "not-a-color".into());
+        cfg.tag_colors.insert("测试".into(), "#12abef".into());
+        cfg.tag_colors.insert("ghost".into(), "#000000".into());
+        cfg.normalize();
+        assert_eq!(cfg.tag_colors.get("Default").map(String::as_str), Some(TAG_PALETTE[0]));
+        assert_eq!(cfg.tag_colors.get("测试").map(String::as_str), Some("#12abef"));
+        assert!(!cfg.tag_colors.contains_key("ghost"));
+    }
+
+    #[test]
     fn tags_management() {
         let mut cfg = sample_config();
         assert!(cfg.add_tag("Prod"));
         assert!(!cfg.add_tag("Prod"));
         assert!(cfg.remove_tag("Prod"));
+        assert!(!cfg.remove_tag(""));
         cfg.server_tags.clear();
         cfg.add_tag("Staging");
         let mut s = cfg.server(1).unwrap().clone();
-        s.tag = "Staging".into();
-        cfg.save_server(s).unwrap();
+        s.tags = vec!["Staging".into(), "Default".into(), "Staging".into(), "".into()];
+        let saved = cfg.save_server(s).unwrap();
+        assert_eq!(saved.tags, vec!["Staging".to_owned(), "Default".to_owned()]);
         assert!(cfg.remove_tag("Staging"));
-        assert_eq!(cfg.server(1).unwrap().tag, DEFAULT_TAG);
-        assert!(!cfg.remove_tag(DEFAULT_TAG));
+        // Deleting a tag removes it from the hosts that used it.
+        assert_eq!(cfg.server(1).unwrap().tags, vec!["Default".to_owned()]);
+        assert!(!cfg.server_tags.contains(&"Staging".to_owned()));
+        // Deleting Default as well leaves the host untagged; all tags can go.
+        assert!(cfg.remove_tag("Default"));
+        assert!(cfg.server_tags.is_empty());
+        assert!(cfg.tag_colors.is_empty());
+        assert!(cfg.server(1).unwrap().tags.is_empty());
+        // Untagged hosts stay untagged through save/normalize/export/import.
+        let mut cfg3 = Config::default();
+        let u = cfg3
+            .save_server(SshServer { ip: "10.0.0.9".into(), username: "ops".into(), ..Default::default() })
+            .unwrap();
+        assert!(u.tags.is_empty());
+        cfg3.normalize();
+        assert!(cfg3.server_tags.is_empty());
+        assert!(cfg3.server(u.id).unwrap().tags.is_empty());
+        let exported = cfg3.export(&ExportOptions::default());
+        let mut cfg4 = Config::default();
+        cfg4.import(&exported);
+        cfg4.normalize();
+        assert!(cfg4.server(1).unwrap().tags.is_empty());
+        assert!(cfg4.server_tags.is_empty());
+        // clean() is a factory reset that leaves the tag library empty (no Default).
+        cfg3.clean();
+        assert!(cfg3.server_tags.is_empty());
+        assert!(cfg3.tag_colors.is_empty());
+    }
+
+    #[test]
+    fn multi_tags_rename_and_reserved_names() {
+        let mut cfg = Config::default();
+        let mut s = SshServer { ip: "10.0.0.1".into(), username: "root".into(), ..Default::default() };
+        s.tags = vec!["生产".into(), "Java".into(), "生产".into()];
+        let saved = cfg.save_server(s).unwrap();
+        assert_eq!(saved.tags, vec!["生产".to_owned(), "Java".to_owned()]);
+        assert_eq!(cfg.server_tags, vec!["生产".to_owned(), "Java".to_owned()]);
+        assert_eq!(cfg.tag_colors.get("生产").map(String::as_str), Some(TAG_PALETTE[0]));
+        assert_eq!(cfg.tag_colors.get("Java").map(String::as_str), Some(TAG_PALETTE[1]));
+        assert!(cfg.server(1).unwrap().label().contains("[生产, Java]"));
+        // Reserved names are rejected on save / add / rename.
+        assert!(cfg
+            .save_server(SshServer {
+                ip: "10.0.0.2".into(),
+                username: "u".into(),
+                tags: vec!["Untagged".into()],
+                ..Default::default()
+            })
+            .is_err());
+        assert!(!cfg.add_tag("无标签"));
+        assert!(!cfg.add_tag("untagged"));
+        assert!(cfg.set_tag_color("生产", "#112233"));
+        // Rename keeps position and color, updates hosts; duplicate/reserved rejected.
+        assert_eq!(cfg.rename_tag("生产", "Java"), Err(TagError::Exists));
+        assert_eq!(cfg.rename_tag("生产", "无标签"), Err(TagError::Reserved));
+        assert_eq!(cfg.rename_tag("生产", "  "), Err(TagError::Empty));
+        assert_eq!(cfg.rename_tag("nope", "x"), Err(TagError::NotFound));
+        assert_eq!(cfg.rename_tag("生产", "生产"), Ok(()));
+        assert_eq!(cfg.rename_tag("生产", "生产环境"), Ok(()));
+        assert_eq!(cfg.server_tags, vec!["生产环境".to_owned(), "Java".to_owned()]);
+        assert_eq!(cfg.tag_colors.get("生产环境").map(String::as_str), Some("#112233"));
+        assert!(!cfg.tag_colors.contains_key("生产"));
+        assert_eq!(cfg.server(1).unwrap().tags, vec!["生产环境".to_owned(), "Java".to_owned()]);
+        // normalize drops reserved names, trims and de-duplicates host tags.
+        cfg.ssh_servers[0].tags = vec![" 生产环境 ".into(), "".into(), "Untagged".into(), "无标签".into(), "生产环境".into()];
+        cfg.server_tags.push("Untagged".into());
+        cfg.normalize();
+        assert_eq!(cfg.server(1).unwrap().tags, vec!["生产环境".to_owned()]);
+        assert_eq!(cfg.server_tags, vec!["生产环境".to_owned(), "Java".to_owned()]);
+        // Multiple tags round-trip through export/import and preview.
+        let exported = cfg.export(&ExportOptions::default());
+        let preview = Config::preview_import(&exported);
+        assert_eq!(preview.hosts[0].tags, vec!["生产环境".to_owned()]);
+        let mut target = Config::default();
+        target.import(&exported);
+        target.normalize();
+        assert_eq!(target.server(1).unwrap().tags, vec!["生产环境".to_owned()]);
+        assert_eq!(target.server_tags, vec!["生产环境".to_owned(), "Java".to_owned()]);
+        assert_eq!(target.tag_colors.get("Java").map(String::as_str), Some(TAG_PALETTE[1]));
     }
 
     #[test]
@@ -1579,6 +1885,7 @@ mod tests {
         assert!(cfg.commands.is_empty());
         assert!(cfg.upload_profiles.is_empty());
         assert!(cfg.deploy_groups.is_empty());
-        assert_eq!(cfg.server_tags, vec![DEFAULT_TAG.to_owned()]);
+        assert!(cfg.server_tags.is_empty());
+        assert!(cfg.tag_colors.is_empty());
     }
 }

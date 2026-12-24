@@ -554,6 +554,9 @@ pub struct JobTarget {
     pub id: i32,
     pub host_id: i32,
     pub host_label: String,
+    /// Tags of the target host (empty for synthetic local targets or
+    /// untagged hosts), so the panel can draw colored tag badges next to it.
+    pub host_tags: Vec<String>,
     pub profile_id: Option<i32>,
     pub name: String,
     pub status: RunStatus,
@@ -581,6 +584,7 @@ impl JobTarget {
             id,
             host_id,
             host_label,
+            host_tags: Vec::new(),
             profile_id,
             name,
             status: RunStatus::Pending,
@@ -605,6 +609,7 @@ impl JobTarget {
             id: 0,
             host_id: 0,
             host_label: String::new(),
+            host_tags: Vec::new(),
             profile_id: None,
             name: String::new(),
             status: RunStatus::Pending,
@@ -744,6 +749,7 @@ pub fn job_summary(job: &Job) -> Value {
                 "id": t.id,
                 "hostId": t.host_id,
                 "host": t.host_label,
+                "hostTags": t.host_tags,
                 "profileId": t.profile_id,
                 "name": t.name,
                 "status": t.status,
@@ -782,6 +788,7 @@ pub fn job_detail(job: &Job) -> Value {
                 "id": t.id,
                 "hostId": t.host_id,
                 "host": t.host_label,
+                "hostTags": t.host_tags,
                 "name": t.name,
                 "status": t.status,
                 "percent": t.percent,
@@ -1621,7 +1628,8 @@ impl EasyDeploy {
             .ok_or_else(|| OpError::not_found(format!("上传配置 #{profile_id} 不存在")))?;
         self.check_auth(host_id)?;
         let steps = self.upload_steps(ctx, &server, &profile);
-        let target = JobTarget::new(1, server.id, server.label(), Some(profile.id), profile.name.clone(), steps);
+        let mut target = JobTarget::new(1, server.id, server.label(), Some(profile.id), profile.name.clone(), steps);
+        target.host_tags = server.tags.clone();
         let job = Job::new("upload", format!("Upload [{}] to [{}]", profile.name, server.label()), None, false, vec![target], 1);
         Ok(self.enqueue_job(job, ctx))
     }
@@ -1652,7 +1660,8 @@ impl EasyDeploy {
             .filter(|n| !n.is_empty())
             .collect::<Vec<_>>()
             .join(", ");
-        let target = JobTarget::new(1, server.id, server.label(), None, name, steps);
+        let mut target = JobTarget::new(1, server.id, server.label(), None, name, steps);
+        target.host_tags = server.tags.clone();
         let job = Job::new(
             "sftp-upload",
             format!("Upload to [{}] on [{}]", remote_dir, server.label()),
@@ -1684,7 +1693,8 @@ impl EasyDeploy {
             announce: Announce::Command,
         }];
         let target_name = if command.title.trim().is_empty() { line.clone() } else { command.title.clone() };
-        let target = JobTarget::new(1, server.id, server.label(), None, target_name, steps);
+        let mut target = JobTarget::new(1, server.id, server.label(), None, target_name, steps);
+        target.host_tags = server.tags.clone();
         let job = Job::new("command", format!("Command on [{}] : {}", server.label(), line), None, false, vec![target], 1);
         Ok(self.enqueue_job(job, ctx))
     }
@@ -1734,7 +1744,9 @@ impl EasyDeploy {
                 (Some(server), Some(profile)) => {
                     self.check_auth(server.id)?;
                     let steps = self.upload_steps(ctx, &server, &profile);
-                    targets.push(JobTarget::new(tid, server.id, server.label(), Some(profile.id), profile.name.clone(), steps));
+                    let mut target = JobTarget::new(tid, server.id, server.label(), Some(profile.id), profile.name.clone(), steps);
+                    target.host_tags = server.tags.clone();
+                    targets.push(target);
                 }
                 (server, profile) => {
                     let msg = match (server, profile) {
@@ -1748,7 +1760,10 @@ impl EasyDeploy {
                         .server(entry.ssh_id)
                         .map(|s| s.label())
                         .unwrap_or_else(|| format!("host #{}", entry.ssh_id));
-                    targets.push(JobTarget::new(tid, entry.ssh_id, host_label, Some(entry.profile_id), format!("profile #{}", entry.profile_id), steps));
+                    let host_tags = self.cfg.server(entry.ssh_id).map(|s| s.tags.clone()).unwrap_or_default();
+                    let mut target = JobTarget::new(tid, entry.ssh_id, host_label, Some(entry.profile_id), format!("profile #{}", entry.profile_id), steps);
+                    target.host_tags = host_tags;
+                    targets.push(target);
                 }
             }
         }

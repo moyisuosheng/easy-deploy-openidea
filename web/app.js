@@ -120,6 +120,11 @@
       // panes, cleared by double-clicking it, persisted as sftpSplitRatio.
       splitInit: false,
       splitRatio: null,
+      // Host bar split: host-selector share (0..1) vs the tag area;
+      // null = 85/15 (selector 85%, tag area 15%).
+      // The Connect/Disconnect button is fixed and not part of the split.
+      hostRatioInit: false,
+      hostRatio: null,
       // Manual height (px) of the bottom task console; null = default.
       consoleInit: false,
       consoleH: null,
@@ -136,6 +141,243 @@
   function hostById(id) {
     if (!S.state) return null;
     return (S.state.config.sshServers || []).find(function (h) { return h.id === id; }) || null;
+  }
+
+  // UI language: the panel mostly uses Chinese copy, but the virtual
+  // "untagged" label (and a few strings around it) follows the IDE language:
+  // 无标签 for zh-*, Untagged otherwise.
+  function isZhUi() {
+    var l = (S.state && S.state.locale) || 'zh-CN';
+    return /^zh(?:$|[-_])/i.test(String(l));
+  }
+  function L(zh, en) { return isZhUi() ? zh : en; }
+  function untaggedLabel() { return L('无标签', 'Untagged'); }
+  function isReservedTagName(tag) {
+    var t = String(tag || '').trim();
+    return t === '无标签' || t.toLowerCase() === 'untagged';
+  }
+
+  // Tag colors: stored per tag in config.tagColors (#rrggbb); tags without a
+  // stored color fall back to a deterministic palette by their position in
+  // serverTags.
+  var TAG_PALETTE = ['#3574f0', '#16a34a', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#ea580c', '#4f46e5', '#0d9488', '#9333ea'];
+  var UNTAGGED_COLOR = '#8b95a5';
+  var UNTAGGED_FILTER = '__untagged__';
+  function hostTagsOf(h) {
+    return Array.isArray(h && h.tags) ? h.tags.filter(function (t) { return !!t; }) : [];
+  }
+  function hostTagText(h) {
+    var ts = hostTagsOf(h);
+    return ts.length ? ts.join(', ') : untaggedLabel();
+  }
+  function tagDisplayName(tag) { return tag ? tag : untaggedLabel(); }
+  function tagColorOf(tag, colors) {
+    var t = tag || '';
+    if (!t) return UNTAGGED_COLOR;
+    var map = colors || (S.state && S.state.config && S.state.config.tagColors) || {};
+    var c = map && map[t];
+    if (typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c)) return c.toLowerCase();
+    var list = (S.state && S.state.config && S.state.config.serverTags) || [];
+    var idx = list.indexOf(t);
+    if (idx < 0) idx = 0;
+    return TAG_PALETTE[idx % TAG_PALETTE.length];
+  }
+  function tagBadgeStyle(tag, colors) {
+    var c = tagColorOf(tag, colors);
+    return 'color:' + c + ';background:color-mix(in srgb, ' + c + ' 15%, transparent);border-color:color-mix(in srgb, ' + c + ' 38%, transparent)';
+  }
+  function tagBadgeHtml(tag, extraClass, colors, tip) {
+    var t = tag || '';
+    return '<span class="badge tag' + (t ? '' : ' untagged') + (extraClass ? ' ' + extraClass : '') + '" style="' + tagBadgeStyle(t, colors) + '"' +
+      (tip ? ' title="' + esc(t || untaggedLabel()) + '"' : '') + '>' + esc(tagDisplayName(t)) + '</span>';
+  }
+  // Colored badges for a host's tags. Every tag is rendered (the "+N" counter
+  // starts hidden) and a layout pass then folds whichever don't fit into the
+  // available width — there is no fixed maximum. Hovering the stack opens a
+  // bubble with every tag. A host without tags shows the gray 无标签/Untagged.
+  function tagBadgesHtml(tags, extraClass, colors) {
+    var list = (tags || []).filter(function (t) { return !!t; });
+    var all = list.length ? list : [''];
+    var label = list.length
+      ? L('标签：', 'Labels: ') + list.join(L('、', ', '))
+      : untaggedLabel();
+    var inner = list.length
+      ? list.map(function (t) { return tagBadgeHtml(t, extraClass, colors); }).join('')
+      : tagBadgeHtml('', extraClass, colors);
+    inner += '<span class="badge tag tag-more tag-hidden' + (extraClass ? ' ' + extraClass : '') + '" aria-hidden="true"></span>';
+    return '<span class="tag-badges" data-tags="' + esc(JSON.stringify(all)) + '"' +
+      (colors ? ' data-colors="' + esc(JSON.stringify(colors)) + '"' : '') +
+      ' aria-label="' + esc(label) + '">' + inner + '</span>';
+  }
+
+  // ---- Dynamic tag folding (no fixed maximum) --------------------------
+  // Each .tag-badges starts with every badge visible; this pass hides whichever
+  // don't fit and shows a stacked "+N" counter. It runs after every render and
+  // on window resize (and after dragging the SFTP host-bar splitter).
+  function tagStackWidths(stack) {
+    stack.classList.remove('stacked');
+    var badges = Array.prototype.slice.call(stack.querySelectorAll(':scope > .badge.tag:not(.tag-more)'));
+    var moreEl = stack.querySelector(':scope > .badge.tag.tag-more');
+    badges.forEach(function (b) { b.classList.remove('tag-hidden'); });
+    var widths = badges.map(function (b) { return b.getBoundingClientRect().width; });
+    var moreW = 0;
+    if (moreEl) {
+      var total = badges.length;
+      moreEl.textContent = '+' + total;
+      moreEl.classList.remove('tag-hidden');
+      moreW = moreEl.getBoundingClientRect().width;
+      moreEl.classList.add('tag-hidden');
+    }
+    return { badges: badges, widths: widths, moreEl: moreEl, moreW: moreW, total: badges.length };
+  }
+  function sumTagWidths(arr, n) { var s = 0; for (var i = 0; i < n; i++) s += arr[i]; return s; }
+  function layoutTagStack(stack) {
+    if (!stack || !stack.isConnected) return;
+    var info = tagStackWidths(stack);
+    var avail = stack.clientWidth;
+    if (!(avail > 0)) return; // hidden tab / zero width: keep everything visible
+    if (info.total <= 1) {
+      if (info.moreEl) info.moreEl.classList.add('tag-hidden');
+      stack.classList.remove('stacked');
+      return;
+    }
+    var full = sumTagWidths(info.widths, info.total) + 3 * (info.total - 1);
+    if (full <= avail + 0.5) {
+      if (info.moreEl) info.moreEl.classList.add('tag-hidden');
+      stack.classList.remove('stacked');
+      return;
+    }
+    // Fold: show the first k badges plus "+N" (normal spacing, no overlap).
+    // Required width for k>0: sum(widths[0..k-1]) + 3*k (gaps) + moreW.
+    var k = info.total - 1;
+    for (; k >= 0; k--) {
+      var need = (k === 0) ? info.moreW : (sumTagWidths(info.widths, k) + 3 * k + info.moreW);
+      if (need <= avail + 0.5) break;
+    }
+    if (k < 0) k = 0;
+    info.badges.forEach(function (b, idx) { b.classList.toggle('tag-hidden', idx >= k); });
+    if (info.moreEl) {
+      if (k < info.total) {
+        info.moreEl.textContent = '+' + (info.total - k);
+        info.moreEl.classList.remove('tag-hidden');
+      } else {
+        info.moreEl.classList.add('tag-hidden');
+      }
+    }
+    stack.classList.toggle('stacked', k >= 1);
+  }
+  function layoutTagStacks(root) {
+    var stacks = (root || document).querySelectorAll('.tag-badges[data-tags]');
+    for (var i = 0; i < stacks.length; i++) layoutTagStack(stacks[i]);
+  }
+  var tagLayoutTimer = 0;
+  function scheduleTagLayout() {
+    if (tagLayoutTimer) return;
+    tagLayoutTimer = setTimeout(function () {
+      tagLayoutTimer = 0;
+      layoutTagStacks(document);
+      layoutHostEditorChips();
+      syncHostPickerTitles(document);
+    }, 20);
+  }
+
+  // Host editor: single-line tag field. Selected tags stay on one line with an
+  // ellipsis; whichever chips don't fit (keeping room for the inline input)
+  // collapse into a "+N" chip. The full text is shown in the hover bubble and
+  // in the selector panel below the field.
+  function layoutHostEditorChips(body) {
+    body = body || (topModal() && topModal().body);
+    if (!body) return;
+    var box = $('#he-tag-box', body);
+    var chips = $('#he-tag-chips', body);
+    if (!box || !chips) return;
+    var items = Array.prototype.slice.call(chips.querySelectorAll(':scope > .tag-chip'));
+    var more = chips.querySelector(':scope > .tag-chip-more');
+    items.forEach(function (c) { c.classList.remove('tag-hidden'); });
+    var widths = items.map(function (c) { return c.getBoundingClientRect().width; });
+    var avail = box.clientWidth;
+    if (!(avail > 0)) return;
+    // clientWidth excludes borders: content = clientWidth - padding (4 left,
+    // 26 right for the chevron button). Reserve room for the inline input and
+    // the gap before it.
+    var content = avail - 4 - 26;
+    var availChips = Math.max(0, content - 62 - 3);
+    var total = items.length;
+    if (more) {
+      more.textContent = '+' + total;
+      more.classList.remove('tag-hidden');
+      var moreW = more.getBoundingClientRect().width;
+      more.classList.add('tag-hidden');
+      var full = 0;
+      for (var i = 0; i < total; i++) full += widths[i];
+      if (total) full += 3 * (total - 1);
+      if (full <= availChips + 0.5) return;
+      var k = total - 1;
+      for (; k >= 0; k--) {
+        var need;
+        if (k === 0) need = moreW;
+        else {
+          var s = 0;
+          for (var j = 0; j < k; j++) s += widths[j];
+          need = s + 3 * (k - 1) + 3 + moreW;
+        }
+        if (need <= availChips + 0.5) break;
+      }
+      if (k < 0) k = 0;
+      items.forEach(function (c, idx) { c.classList.toggle('tag-hidden', idx >= k); });
+      if (k < total) {
+        more.textContent = '+' + (total - k);
+        more.classList.remove('tag-hidden');
+      }
+    }
+  }
+
+  // Hover bubble listing every tag of a host (stacks only show the first few).
+  // One fixed-position element shared by the whole panel.
+  var tagTipEl = null;
+  var tagTipFor = null;
+  function tagTipEnsure() {
+    if (!tagTipEl) {
+      tagTipEl = document.createElement('div');
+      tagTipEl.id = 'tag-tip';
+      tagTipEl.className = 'tag-tip hidden';
+      tagTipEl.setAttribute('role', 'tooltip');
+      document.body.appendChild(tagTipEl);
+    }
+    return tagTipEl;
+  }
+  function tagTipHide() {
+    tagTipFor = null;
+    if (tagTipEl) tagTipEl.classList.add('hidden');
+  }
+  function tagTipShow(hostEl) {
+    var raw = hostEl && hostEl.getAttribute('data-tags');
+    if (!raw) return;
+    var list;
+    try { list = JSON.parse(raw); } catch (e) { return; }
+    if (!Array.isArray(list)) return;
+    if (tagTipFor === hostEl && tagTipEl && !tagTipEl.classList.contains('hidden')) return;
+    tagTipFor = hostEl;
+    var colors = null;
+    try { colors = JSON.parse(hostEl.getAttribute('data-colors') || 'null'); } catch (e2) { colors = null; }
+    var tags = list.filter(function (t) { return !!t; });
+    var tip = tagTipEnsure();
+    var selectedTip = hostEl.id === 'he-tag-chips';
+    var title = tags.length
+      ? ((selectedTip ? L('已选标签（', 'Selected labels (') : L('主机标签（', 'Host labels (')) + tags.length + L('）', ')'))
+      : untaggedLabel();
+    var badges = tags.length
+      ? tags.map(function (t) { return tagBadgeHtml(t, '', colors); }).join('')
+      : tagBadgeHtml('', '', colors);
+    tip.innerHTML = '<div class="tag-tip-title">' + esc(title) + '</div><div class="tag-tip-badges">' + badges + '</div>';
+    tip.classList.remove('hidden');
+    var r = hostEl.getBoundingClientRect();
+    var tr = tip.getBoundingClientRect();
+    var left = Math.min(Math.max(6, r.left), Math.max(6, window.innerWidth - tr.width - 6));
+    var top = r.bottom + 6;
+    if (top + tr.height > window.innerHeight - 6) top = Math.max(6, r.top - tr.height - 6);
+    tip.style.left = Math.round(left) + 'px';
+    tip.style.top = Math.round(top) + 'px';
   }
   function commandById(id) {
     if (!S.state) return null;
@@ -323,7 +565,7 @@
   }
 
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && modalStack.length) {
+    if (e.key === 'Escape' && !e.defaultPrevented && modalStack.length) {
       var m = modalStack[modalStack.length - 1];
       if (!m.opts.sticky) { e.preventDefault(); m.close(); }
     }
@@ -526,6 +768,11 @@
       var sr = st.ui.sftpSplitRatio;
       S.sftp.splitRatio = (typeof sr === 'number' && isFinite(sr)) ? Math.max(0.15, Math.min(0.85, sr)) : null;
     }
+    if (!S.sftp.hostRatioInit && st.ui) {
+      S.sftp.hostRatioInit = true;
+      var hr = st.ui.sftpHostRatio;
+      S.sftp.hostRatio = (typeof hr === 'number' && isFinite(hr)) ? Math.max(0.15, Math.min(0.85, hr)) : null;
+    }
     if (!S.sftp.consoleInit && st.ui) {
       S.sftp.consoleInit = true;
       var ch = st.ui.consoleHeight;
@@ -623,12 +870,15 @@
     var selected = S.state.ui && S.state.ui.selectedHost === h.id;
     var proxy = h.proxy ? hostById(h.proxy) : null;
     return '<div class="card host-row clickable' + (selected ? ' selected' : '') + '" data-act="select-host" data-id="' + h.id + '" data-dbl="host">' +
-      '<div class="row wrap gap4">' +
-        '<span class="mono card-title">' + esc(h.username + '@' + h.ip + ':' + h.port) + '</span>' +
-        '<span class="badge tag">' + esc(h.tag || 'Default') + '</span>' +
-        (h.authType === 2 ? '<span class="badge" title="私钥认证">🔑 密钥</span>' : '<span class="badge" title="密码认证">密码</span>') +
-        (proxy ? '<span class="badge" title="通过 ' + esc(proxy.username + '@' + proxy.ip) + ' 代理">⇢ ' + esc(proxy.ip) + '</span>' : '') +
+      // Row 1: address + proxy + auth badge pinned to the right (never competes
+      // with tags, so its position and the card height stay consistent).
+      '<div class="card-head host-head">' +
+        '<span class="mono card-title host-addr">' + esc(h.username + '@' + h.ip + ':' + h.port) + '</span>' +
+        (proxy ? '<span class="badge host-proxy" title="通过 ' + esc(proxy.username + '@' + proxy.ip) + ' 代理">⇢ ' + esc(proxy.ip) + '</span>' : '') +
+        (h.authType === 2 ? '<span class="badge host-auth" title="私钥认证">🔑 密钥</span>' : '<span class="badge host-auth" title="密码认证">密码</span>') +
       '</div>' +
+      // Row 2: tags own the full width of their own line (overflow folds to +N).
+      '<div class="host-tag-row">' + tagBadgesHtml(h.tags) + '</div>' +
       '<div class="card-sub">' + esc(h.description || '（无描述）') + '</div>' +
       '<div class="card-actions">' +
         '<button class="btn small primary" data-act="upload-picker" data-id="' + h.id + '" title="选择上传配置并上传">上传</button>' +
@@ -641,27 +891,61 @@
   }
 
   function renderHosts() {
+    tagTipHide();
     var root = $('#tab-hosts');
     if (!root) return;
     var cfg = S.state.config;
-    var tags = cfg.serverTags || ['Default'];
+    var tags = cfg.serverTags || [];
     var hosts = cfg.sshServers || [];
     var f = S.hostFilter;
-    if (f.tag && tags.indexOf(f.tag) < 0) f.tag = '';
+    if (f.tag && f.tag !== UNTAGGED_FILTER && tags.indexOf(f.tag) < 0) f.tag = '';
     var q = (f.search || '').trim().toLowerCase();
     var list = hosts.filter(function (h) {
-      if (f.tag && h.tag !== f.tag) return false;
+      var hts = hostTagsOf(h);
+      if (f.tag === UNTAGGED_FILTER) { if (hts.length) return false; }
+      else if (f.tag && hts.indexOf(f.tag) < 0) return false;
       if (!q) return true;
-      return (h.ip + ' ' + h.username + ' ' + (h.description || '') + ' ' + (h.tag || '')).toLowerCase().indexOf(q) >= 0;
+      return (h.ip + ' ' + h.username + ' ' + (h.description || '') + ' ' + hts.join(' ') + ' ' + (hts.length ? '' : untaggedLabel())).toLowerCase().indexOf(q) >= 0;
     });
+    var untaggedCount = hosts.filter(function (h) { return !hostTagsOf(h).length; }).length;
+    // Tag filter: fixed-width trigger + bounded, scrollable panel (a native
+    // <select> would grow as wide as the longest tag name and overflow the panel).
+    var tagCounts = {};
+    tags.forEach(function (t) {
+      tagCounts[t] = hosts.filter(function (h) { return hostTagsOf(h).indexOf(t) >= 0; }).length;
+    });
+    function filterItemHtml(val, label, count, color) {
+      var on = (f.tag || '') === val;
+      return '<button type="button" class="tag-filter-item' + (on ? ' selected' : '') + '" role="option" aria-selected="' + (on ? 'true' : 'false') + '" data-act="host-tag-filter-pick" data-tag="' + esc(val) + '">' +
+        '<span class="tag-filter-check"></span>' +
+        '<span class="tag-dot" style="background:' + color + '"></span>' +
+        '<span class="tag-filter-name">' + esc(label) + '</span>' +
+        '<span class="tag-filter-count">(' + count + ')</span></button>';
+    }
+    var curVal = f.tag || '';
+    var curLabel = L('全部标签', 'All labels');
+    var curColor = 'var(--fg-faint)';
+    var curCount = hosts.length;
+    if (curVal === UNTAGGED_FILTER) {
+      curLabel = untaggedLabel(); curColor = UNTAGGED_COLOR; curCount = untaggedCount;
+    } else if (curVal) {
+      curLabel = curVal; curColor = tagColorOf(curVal); curCount = tagCounts[curVal] || 0;
+    }
+    var filterMenuHtml = filterItemHtml('', L('全部标签', 'All labels'), hosts.length, 'var(--fg-faint)') +
+      tags.map(function (t) {
+        return filterItemHtml(t, t, tagCounts[t] || 0, tagColorOf(t));
+      }).join('') +
+      filterItemHtml(UNTAGGED_FILTER, untaggedLabel(), untaggedCount, UNTAGGED_COLOR);
     var html = '<div class="toolbar">' +
-      '<select data-change="host-tag-filter" title="按标签筛选">' +
-        '<option value="">全部标签 (' + hosts.length + ')</option>' +
-        tags.map(function (t) {
-          var n = hosts.filter(function (h) { return h.tag === t; }).length;
-          return '<option value="' + esc(t) + '"' + (f.tag === t ? ' selected' : '') + '>' + esc(t) + ' (' + n + ')</option>';
-        }).join('') +
-      '</select>' +
+      '<div class="tag-filter" id="host-tag-filter">' +
+        '<button type="button" class="tag-filter-btn" data-act="host-tag-filter-toggle" aria-haspopup="listbox" aria-expanded="false" title="按标签筛选">' +
+          '<span class="tag-dot" style="background:' + curColor + '"></span>' +
+          '<span class="tag-filter-text">' + esc(curLabel) + '</span>' +
+          '<span class="tag-filter-count">(' + curCount + ')</span>' +
+          '<span class="tag-filter-caret">' + SFTP_SVGS.chevronDown + '</span>' +
+        '</button>' +
+        '<div class="tag-filter-menu hidden" role="listbox" aria-label="按标签筛选">' + filterMenuHtml + '</div>' +
+      '</div>' +
       '<input type="search" class="grow" data-input="host-search" placeholder="搜索 IP / 用户名 / 描述" value="' + esc(f.search) + '">' +
       '<button class="btn small" data-act="tags-manage" title="管理标签">标签…</button>' +
       '<button class="btn small primary" data-act="new-host">＋ 主机</button>' +
@@ -677,6 +961,53 @@
       html += list.map(hostRowHtml).join('');
     }
     root.innerHTML = html;
+    layoutTagStacks(root);
+    var fwrap = $('#host-tag-filter', root);
+    if (fwrap) {
+      var fbtn = fwrap.querySelector('.tag-filter-btn');
+      var fmenu = fwrap.querySelector('.tag-filter-menu');
+      var filterItems = function () { return $$('.tag-filter-item', fmenu); };
+      var closeFilter = function (refocus) {
+        fmenu.classList.add('hidden');
+        fbtn.setAttribute('aria-expanded', 'false');
+        if (refocus) { try { fbtn.focus(); } catch (e) { /* ignore */ } }
+      };
+      var openFilter = function (focusItem) {
+        fmenu.classList.remove('hidden');
+        fbtn.setAttribute('aria-expanded', 'true');
+        if (focusItem) {
+          var sel = fmenu.querySelector('.tag-filter-item.selected') || fmenu.querySelector('.tag-filter-item');
+          if (sel) {
+            try { sel.focus(); } catch (e) { /* ignore */ }
+            if (sel.scrollIntoView) sel.scrollIntoView({ block: 'nearest' });
+          }
+        }
+      };
+      fbtn.addEventListener('keydown', function (ev) {
+        if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          openFilter(true);
+        } else if (ev.key === 'Escape') {
+          closeFilter(false);
+        }
+      });
+      fmenu.addEventListener('keydown', function (ev) {
+        var items = filterItems();
+        var idx = items.indexOf(document.activeElement);
+        if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          if (!items.length) return;
+          var next = ev.key === 'ArrowDown'
+            ? (idx < 0 ? 0 : (idx + 1) % items.length)
+            : (idx <= 0 ? items.length - 1 : idx - 1);
+          items[next].focus();
+          if (items[next].scrollIntoView) items[next].scrollIntoView({ block: 'nearest' });
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          closeFilter(true);
+        }
+      });
+    }
   }
 
   function openHostMenu(hostId) {
@@ -706,13 +1037,130 @@
     });
   }
 
+  // Tags selected in the open host editor (GitHub Labels style: multiple
+  // tags per host, none = 无标签 / Untagged). A new host starts untagged.
+  var hostEditorTags = [];
+
+  function hostEditorTagRefresh(focusInput) {
+    var body = topModal() && topModal().body;
+    if (!body) return;
+    var chips = $('#he-tag-chips', body);
+    var input = $('#he-tag', body);
+    var menu = $('#he-tag-menu', body);
+    if (!chips || !input || !menu) return;
+    var colors = (S.state.config && S.state.config.tagColors) || {};
+    chips.classList.toggle('empty', hostEditorTags.length === 0);
+    chips.innerHTML = hostEditorTags.map(function (t) {
+      return '<span class="badge tag tag-chip" style="' + tagBadgeStyle(t) + '" title="' + esc(t) + '">' +
+        '<span class="tag-chip-text">' + esc(t) + '</span>' +
+        '<button type="button" class="tag-chip-x" data-act="he-tag-unpick" data-tag="' + esc(t) + '" title="移除标签" aria-label="移除标签 ' + esc(t) + '">×</button></span>';
+    }).join('') +
+      '<button type="button" class="badge tag tag-chip-more tag-hidden" data-act="he-tag-toggle" title="' +
+        esc(L('查看全部已选标签', 'Show all selected labels')) + '" aria-label="' +
+        esc(L('还有更多已选标签', 'More selected labels')) + '">+0</button>';
+    if (hostEditorTags.length) {
+      chips.setAttribute('data-tags', JSON.stringify(hostEditorTags));
+      chips.setAttribute('data-colors', JSON.stringify(colors));
+    } else {
+      chips.removeAttribute('data-tags');
+      chips.removeAttribute('data-colors');
+    }
+    input.placeholder = hostEditorTags.length ? '添加标签…' : untaggedLabel();
+    var filter = input.value.trim();
+    var all = (S.state.config.serverTags || []).slice();
+    hostEditorTags.forEach(function (t) { if (all.indexOf(t) < 0) all.push(t); });
+    var html = '';
+    var lower = filter.toLowerCase();
+    var matches = all.filter(function (t) { return !filter || t.toLowerCase().indexOf(lower) >= 0; });
+    matches.forEach(function (t) {
+      var on = hostEditorTags.indexOf(t) >= 0;
+      html += '<button type="button" class="tag-combo-item' + (on ? ' selected' : '') + '" role="option" aria-selected="' + (on ? 'true' : 'false') + '" data-act="he-tag-pick" data-tag="' + esc(t) + '" title="' + esc(t) + '">' +
+        '<span class="tag-dot" style="background:' + tagColorOf(t) + '"></span><span class="tag-option-name">' + esc(t) + '</span></button>';
+    });
+    if (!filter && !all.length) {
+      html += '<div class="tag-combo-empty small muted">' + esc(L('还没有标签，输入名称后按回车创建', 'No labels yet — type a name and press Enter to create')) + '</div>';
+    }
+    if (filter && all.indexOf(filter) < 0) {
+      if (isReservedTagName(filter)) {
+        html += '<div class="tag-combo-empty small muted">“' + esc(filter) + '”' + L('是系统保留名称', 'is a reserved name') + '</div>';
+      } else {
+        html += '<button type="button" class="tag-combo-item create" role="option" aria-selected="false" data-act="he-tag-create" data-tag="' + esc(filter) + '" title="' + L('创建标签 ', 'Create label ') + esc(filter) + '"><span class="tag-option-name">' + L('创建标签“', 'Create label “') + esc(filter) + '”</span></button>';
+      }
+    }
+    menu.innerHTML = html;
+    layoutHostEditorChips(body);
+    if (focusInput) { try { input.focus(); } catch (e) { /* ignore */ } }
+  }
+
+  function hostEditorToggleTag(tag) {
+    tag = tag || '';
+    if (!tag) {
+      hostEditorTags = [];
+    } else {
+      var i = hostEditorTags.indexOf(tag);
+      if (i >= 0) hostEditorTags.splice(i, 1); else hostEditorTags.push(tag);
+    }
+    var input = $('#he-tag');
+    if (input) input.value = '';
+    hostEditorTagRefresh(true);
+  }
+
+  function hostEditorCreateTag(tag) {
+    tag = String(tag || '').trim();
+    if (!tag || isReservedTagName(tag)) return false;
+    if (hostEditorTags.indexOf(tag) < 0) hostEditorTags.push(tag);
+    var input = $('#he-tag');
+    if (input) input.value = '';
+    hostEditorTagRefresh(true);
+    return true;
+  }
+
+  // Proxy host picker in the host editor: address + a single-line tag badge
+  // group (overflow folds into +N, hover bubble shows every tag). Native
+  // <select> options cannot render colored badges, so this uses a custom
+  // combobox backed by the hidden #he-proxy input (value = host id or '').
+  function hostPickerFaceHtml(hostId) {
+    var host = hostId ? hostById(hostId) : null;
+    if (!host) {
+      return '<span class="host-picker-addr">' + esc(L('（直接连接）', '(Direct connection)')) + '</span>';
+    }
+    return '<span class="mono host-picker-addr" data-full="' + esc(hostTitle(host)) + '">' + esc(host.username + '@' + host.ip + ':' + host.port) + '</span>' +
+      '<span class="host-picker-tags">' + tagBadgesHtml(host.tags) + '</span>';
+  }
+  function hostPickerMenuHtml(hosts, curId) {
+    var html = '<button type="button" class="host-picker-item' + (!curId ? ' selected' : '') + '" role="option" aria-selected="' + (!curId ? 'true' : 'false') + '" data-act="he-proxy-pick" data-id="0">' +
+      '<span class="host-picker-check"></span>' +
+      '<span class="host-picker-addr">' + esc(L('（直接连接）', '(Direct connection)')) + '</span></button>';
+    hosts.forEach(function (s) {
+      var on = curId === s.id;
+      html += '<button type="button" class="host-picker-item' + (on ? ' selected' : '') + '" role="option" aria-selected="' + (on ? 'true' : 'false') + '" data-act="he-proxy-pick" data-id="' + s.id + '">' +
+        '<span class="host-picker-check"></span>' +
+        '<span class="mono host-picker-addr" data-full="' + esc(hostTitle(s)) + '">' + esc(s.username + '@' + s.ip + ':' + s.port) + '</span>' +
+        '<span class="host-picker-tags">' + tagBadgesHtml(s.tags) + '</span></button>';
+    });
+    if (!hosts.length) html += '<div class="tag-combo-empty small muted">' + esc(L('没有其他主机可作代理', 'No other hosts available as proxy')) + '</div>';
+    return html;
+  }
+  // Only show the native tooltip on an address when it is actually truncated,
+  // so hovering an option never spawns a browser-black tooltip with the full
+  // tag list (tags use the themed #tag-tip bubble instead).
+  function syncHostPickerTitles(root) {
+    var list = (root || document).querySelectorAll('.host-picker-addr[data-full]');
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      if (el.scrollWidth > el.clientWidth + 0.5) el.setAttribute('title', el.getAttribute('data-full'));
+      else el.removeAttribute('title');
+    }
+  }
+
   function openHostEditor(host) {
     var isNew = !host;
     var cfg = S.state.config;
     var h = host ? JSON.parse(JSON.stringify(host)) : {
-      id: 0, uid: '', ip: '', port: 22, username: '', tag: (cfg.serverTags && cfg.serverTags[0]) || 'Default',
+      id: 0, uid: '', ip: '', port: 22, username: '', tags: [],
       description: '', proxy: null, authType: 1, pemPrivateKey: '', successCommandExitCode: 0
     };
+    hostEditorTags = hostTagsOf(h).slice();
     var pwdCached = !isNew && (S.state.passwordHosts || []).indexOf(h.id) >= 0;
     var ppCached = !isNew && (S.state.passphraseHosts || []).indexOf(h.id) >= 0;
     var pwdSaved = !isNew && (S.state.savedPasswordHosts || []).indexOf(h.id) >= 0;
@@ -731,10 +1179,8 @@
       title: isNew ? '新增主机' : ('编辑主机 — ' + h.username + '@' + h.ip),
       size: '',
       render: function (body) {
-        var proxyOpts = '<option value="">（直接连接）</option>' + (cfg.sshServers || []).filter(function (s) { return s.id !== h.id; }).map(function (s) {
-          return '<option value="' + s.id + '"' + (h.proxy === s.id ? ' selected' : '') + '>' + esc(hostTitle(s) + ' [' + (s.tag || 'Default') + ']') + '</option>';
-        }).join('');
-        var tagOpts = (cfg.serverTags || ['Default']).map(function (t) { return '<option value="' + esc(t) + '"></option>'; }).join('');
+        var proxyHosts = (cfg.sshServers || []).filter(function (s) { return s.id !== h.id; });
+        var initialProxyId = (h.proxy && proxyHosts.some(function (s) { return s.id === h.proxy; })) ? h.proxy : 0;
         body.innerHTML =
           '<div class="field"><span class="lbl">描述 / 名称</span><input id="he-desc" type="text" value="' + esc(h.description) + '" placeholder="例如：生产环境订单服务"></div>' +
           '<div class="grid2">' +
@@ -743,7 +1189,14 @@
           '</div>' +
           '<div class="grid2">' +
             '<div class="field"><span class="lbl">用户名 *</span><input id="he-user" type="text" value="' + esc(h.username) + '" placeholder="root"></div>' +
-            '<div class="field"><span class="lbl">标签</span><input id="he-tag" type="text" list="he-tag-list" value="' + esc(h.tag || 'Default') + '"><datalist id="he-tag-list">' + tagOpts + '</datalist></div>' +
+            '<div class="field"><span class="lbl">标签</span><div class="tag-combo tag-multi" id="he-tag-combo">' +
+              '<div class="tag-multi-box" id="he-tag-box">' +
+                '<span class="tag-multi-chips" id="he-tag-chips"></span>' +
+                '<input id="he-tag" type="text" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="he-tag-menu" aria-autocomplete="list" placeholder="' + esc(untaggedLabel()) + '">' +
+                '<button type="button" class="tag-combo-btn" data-act="he-tag-toggle" tabindex="-1" title="选择标签" aria-label="选择标签">' + SFTP_SVGS.chevronDown + '</button>' +
+              '</div>' +
+              '<div class="tag-combo-menu hidden" id="he-tag-menu" role="listbox" aria-multiselectable="true" aria-label="标签列表"></div>' +
+            '</div></div>' +
           '</div>' +
           '<div class="field"><span class="lbl">认证方式</span>' +
             '<div class="row wrap">' +
@@ -769,8 +1222,17 @@
           '</div>' +
           (canRemember ? '<div class="field"><label class="check-line"><input type="checkbox" id="he-remember"' + (rememberDefault ? ' checked' : '') + '> 记住密码 / 私钥口令（Windows DPAPI 加密保存）</label><span class="hint">勾选后凭据加密保存在本机，仅当前 Windows 用户可解密，不会随配置导出；取消勾选并保存会清除本机已保存的凭据。</span></div>' : '') +
           '<div class="grid2">' +
-            '<div class="field"><span class="lbl">代理主机（Proxy）</span><select id="he-proxy">' + proxyOpts + '</select><span class="hint">通过另一台已配置的主机作为跳板连接。</span></div>' +
-            '<div class="field"><span class="lbl">命令成功退出码</span><input id="he-exit" type="number" value="' + esc(h.successCommandExitCode === undefined || h.successCommandExitCode === null ? 0 : h.successCommandExitCode) + '"><span class="hint">默认 0；非 0 时视为命令执行成功。</span></div>' +
+            '<div class="field"><span class="lbl">代理主机（Proxy）</span>' +
+              '<div class="tag-combo host-picker" id="he-proxy-combo">' +
+                '<input type="hidden" id="he-proxy" value="' + (initialProxyId ? String(initialProxyId) : '') + '">' +
+                '<button type="button" class="host-picker-btn" id="he-proxy-btn" data-act="he-proxy-toggle" aria-haspopup="listbox" aria-expanded="false" title="选择代理主机">' +
+                  '<span class="host-picker-face" id="he-proxy-face">' + hostPickerFaceHtml(initialProxyId) + '</span>' +
+                  '<span class="host-picker-caret" aria-hidden="true">' + SFTP_SVGS.chevronDown + '</span>' +
+                '</button>' +
+                '<div class="tag-combo-menu host-picker-menu hidden" id="he-proxy-menu" role="listbox" aria-label="选择代理主机">' + hostPickerMenuHtml(proxyHosts, initialProxyId) + '</div>' +
+              '</div>' +
+              '<span class="hint">通过另一台已配置的主机作为跳板连接。</span></div>' +
+            '<div class="field"><span class="lbl">命令成功退出码</span><input id="he-exit" type="number" value="' + esc(h.successCommandExitCode === undefined || h.successCommandExitCode === null ? 0 : h.successCommandExitCode) + '"><span class="hint">退出码等于该值才算成功：默认 0（即退出码 0 视为成功）；填写其他值时，只有等于该值的退出码视为成功，其余均视为失败。</span></div>' +
           '</div>';
         $$('input[name="he-auth"]', body).forEach(function (r) {
           r.addEventListener('change', function () {
@@ -779,6 +1241,114 @@
             $('#he-key-box', body).classList.toggle('hidden', !isKey);
           });
         });
+        // Multi-tag combobox (GitHub Labels style): selected tags are shown as
+        // colored chips, the menu lists every configured tag with a checkmark
+        // (plus 无标签 to clear all) and lets the user create a new tag by
+        // typing a name and pressing Enter.
+        var tagInput = $('#he-tag', body);
+        var tagMenu = $('#he-tag-menu', body);
+        function setTagMenuOpen(open) {
+          if (!tagMenu || !tagInput) return;
+          if (open) hostEditorTagRefresh();
+          tagMenu.classList.toggle('hidden', !open);
+          tagInput.setAttribute('aria-expanded', open ? 'true' : 'false');
+        }
+        if (tagInput && tagMenu) {
+          hostEditorTagRefresh();
+          var tagBox = $('#he-tag-box', body);
+          if (tagBox) tagBox.addEventListener('click', function (ev) {
+            if (ev.target === tagBox || ev.target.id === 'he-tag-chips') {
+              setTagMenuOpen(true);
+              try { tagInput.focus(); } catch (e) { /* ignore */ }
+            }
+          });
+          tagInput.addEventListener('focus', function () { setTagMenuOpen(true); });
+          tagInput.addEventListener('click', function () { setTagMenuOpen(true); });
+          tagInput.addEventListener('input', function () { setTagMenuOpen(true); });
+          tagInput.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Escape') {
+              if (!tagMenu.classList.contains('hidden')) { ev.preventDefault(); setTagMenuOpen(false); }
+              return;
+            }
+            if (ev.key === 'Backspace' && !tagInput.value && hostEditorTags.length) {
+              hostEditorTags.pop();
+              hostEditorTagRefresh(true);
+              return;
+            }
+            if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+              ev.preventDefault();
+              if (tagMenu.classList.contains('hidden')) setTagMenuOpen(true);
+              var items = $$('.tag-combo-item', tagMenu);
+              if (!items.length) return;
+              var idx = -1;
+              items.forEach(function (it, i) { if (it.classList.contains('active')) idx = i; });
+              var next = ev.key === 'ArrowDown'
+                ? (idx < 0 ? 0 : (idx + 1) % items.length)
+                : (idx <= 0 ? items.length - 1 : idx - 1);
+              items.forEach(function (it, i) { it.classList.toggle('active', i === next); });
+              var activeEl = items[next];
+              if (activeEl && activeEl.scrollIntoView) activeEl.scrollIntoView({ block: 'nearest' });
+              return;
+            }
+            if (ev.key === 'Enter') {
+              ev.preventDefault();
+              if (!tagMenu.classList.contains('hidden')) {
+                var active = tagMenu.querySelector('.tag-combo-item.active');
+                if (active) {
+                  var act = active.getAttribute('data-act');
+                  if (act === 'he-tag-pick') { hostEditorToggleTag(active.getAttribute('data-tag') || ''); return; }
+                  if (act === 'he-tag-create') { hostEditorCreateTag(active.getAttribute('data-tag') || ''); return; }
+                }
+              }
+              var typed = tagInput.value.trim();
+              if (typed) {
+                if (isReservedTagName(typed)) { toast('“无标签 / Untagged”是系统保留名称，不能用作标签名。', 'warn'); return; }
+                hostEditorCreateTag(typed);
+              }
+            }
+          });
+        }
+        // Proxy host picker: keyboard navigation (ArrowDown/Up open & move,
+        // Escape closes and returns focus to the trigger).
+        var pbtn = $('#he-proxy-btn', body);
+        var pmenu = $('#he-proxy-menu', body);
+        if (pbtn && pmenu) {
+          pbtn.addEventListener('keydown', function (ev) {
+            if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+              ev.preventDefault();
+              if (pmenu.classList.contains('hidden')) ACTIONS['he-proxy-toggle']();
+              var cur = pmenu.querySelector('.host-picker-item.selected') || pmenu.querySelector('.host-picker-item');
+              if (cur) {
+                try { cur.focus(); } catch (e) { /* ignore */ }
+                if (cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+              }
+            } else if (ev.key === 'Escape' && !pmenu.classList.contains('hidden')) {
+              ev.preventDefault();
+              pmenu.classList.add('hidden');
+              pbtn.setAttribute('aria-expanded', 'false');
+            }
+          });
+          pmenu.addEventListener('keydown', function (ev) {
+            var items = $$('.host-picker-item', pmenu);
+            var idx = items.indexOf(document.activeElement);
+            if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+              ev.preventDefault();
+              if (!items.length) return;
+              var next = ev.key === 'ArrowDown'
+                ? (idx < 0 ? 0 : (idx + 1) % items.length)
+                : (idx <= 0 ? items.length - 1 : idx - 1);
+              items[next].focus();
+              if (items[next].scrollIntoView) items[next].scrollIntoView({ block: 'nearest' });
+            } else if (ev.key === 'Escape') {
+              ev.preventDefault();
+              pmenu.classList.add('hidden');
+              pbtn.setAttribute('aria-expanded', 'false');
+              try { pbtn.focus(); } catch (e) { /* ignore */ }
+            }
+          });
+          layoutTagStacks(body);
+          syncHostPickerTitles(body);
+        }
       },
       footer: function (foot, modal) {
         foot.innerHTML = '<button class="btn" data-act="he-test">测试连接</button><button class="btn" data-act="modal-close">取消</button><button class="btn primary" data-act="he-save">' + (isNew ? '添加主机' : '保存') + '</button>';
@@ -801,12 +1371,13 @@
     if (!username) { toast('请填写用户名。', 'warn'); return; }
     if (!port || port < 1 || port > 65535) { toast('端口必须在 1–65535 之间。', 'warn'); return; }
     if (authType === 2 && !key) { toast('私钥认证需要填写私钥文件路径（或改用密码 / ssh-agent）。', 'warn'); return; }
+    if (hostEditorTags.some(isReservedTagName)) { toast('“无标签 / Untagged”是系统保留名称，不能用作标签名。', 'warn'); return; }
     var existing = currentEditingHost;
     var server = {
       id: existing ? existing.id : 0,
       uid: existing ? existing.uid : '',
       ip: ip, port: port, username: username,
-      tag: $('#he-tag', body).value.trim() || 'Default',
+      tags: hostEditorTags.slice(),
       description: $('#he-desc', body).value.trim(),
       proxy: proxyVal ? parseInt(proxyVal, 10) : null,
       authType: authType,
@@ -841,19 +1412,93 @@
 
   var currentEditingHost = null;
 
+  var tagsModalColor = '#3574f0';
+  // Tag currently being renamed inline in the Manage Tags dialog (null = none).
+  var tagsModalEditing = null;
+
+  async function commitTagRename(oldTag) {
+    var inp = $('#tag-rename-input');
+    if (!inp || !oldTag) { tagsModalEditing = null; openTagsModal(); return; }
+    var next = inp.value.trim();
+    if (!next) { toast('请输入标签名。', 'warn'); try { inp.focus(); } catch (e) {} return; }
+    if (isReservedTagName(next)) {
+      toast('“无标签 / Untagged”是系统保留名称，不能用作标签名。', 'warn');
+      try { inp.focus(); } catch (e) {}
+      return;
+    }
+    if (next === oldTag) { tagsModalEditing = null; openTagsModal(); return; }
+    if ((S.state.config.serverTags || []).indexOf(next) >= 0) {
+      toast('标签“' + next + '”已存在。', 'warn');
+      try { inp.focus(); } catch (e) {}
+      return;
+    }
+    try {
+      await mutate('rename-tag', { tag: oldTag, newTag: next });
+      tagsModalEditing = null;
+      openTagsModal();
+    } catch (e) { showError(e); }
+  }
+
   function openTagsModal() {
     var cfg = S.state.config;
-    var tags = cfg.serverTags || ['Default'];
+    var tags = cfg.serverTags || [];
+    if (tagsModalEditing && tags.indexOf(tagsModalEditing) < 0) tagsModalEditing = null;
     showOrUpdateModal('tags', {
       title: '管理标签', size: 'narrow',
       render: function (body) {
-        body.innerHTML = '<div class="col">' + tags.map(function (t) {
-          var n = (cfg.sshServers || []).filter(function (h) { return h.tag === t; }).length;
-          return '<div class="row"><span class="badge tag">' + esc(t) + '</span><span class="muted small">' + n + ' 台主机</span><span class="spacer"></span>' +
-            (t === 'Default' ? '<span class="small muted">默认标签</span>' : '<button class="btn tiny danger" data-act="tag-remove" data-tag="' + esc(t) + '">删除</button>') + '</div>';
-        }).join('') + '</div>' +
-        '<div class="field mt8"><span class="lbl">新增标签</span><div class="field-row"><input id="tag-new" type="text" placeholder="例如：生产 / 测试 / 预发"><button class="btn small primary" data-act="tag-add">添加</button></div></div>' +
-        '<div class="hint small muted">删除标签后，使用该标签的主机会自动归入 Default。</div>';
+        var untagged = (cfg.sshServers || []).filter(function (h) { return !hostTagsOf(h).length; }).length;
+        var rows = tags.map(function (t) {
+          var n = (cfg.sshServers || []).filter(function (h) { return hostTagsOf(h).indexOf(t) >= 0; }).length;
+          var color = tagColorOf(t);
+          if (tagsModalEditing === t) {
+            return '<div class="tag-manage-row editing" data-tag-row="' + esc(t) + '">' +
+              '<span class="tag-dot" style="background:' + color + '"></span>' +
+              '<input id="tag-rename-input" class="tag-rename-input" type="text" value="' + esc(t) + '" data-tag="' + esc(t) + '" aria-label="重命名标签" autocomplete="off">' +
+              '<span class="spacer"></span>' +
+              '<button class="btn tiny primary" data-act="tag-rename-save" data-tag="' + esc(t) + '" title="保存重命名" aria-label="保存重命名">✓</button>' +
+              '<button class="btn tiny" data-act="tag-rename-cancel" title="取消重命名" aria-label="取消重命名">✕</button>' +
+            '</div>';
+          }
+          return '<div class="tag-manage-row" data-tag-row="' + esc(t) + '">' +
+            tagBadgeHtml(t, '', null, true) +
+            '<span class="muted small">' + n + ' 台主机</span><span class="spacer"></span>' +
+            '<button class="btn tiny" data-act="tag-rename-start" data-tag="' + esc(t) + '" title="重命名标签" aria-label="重命名标签 ' + esc(t) + '">✎</button>' +
+            '<label class="tag-color-btn" title="设置标签颜色（点击打开取色器）">' +
+              '<input type="color" class="tag-color-input" data-change="tag-color-change" data-tag="' + esc(t) + '" value="' + esc(color) + '" aria-label="设置标签 ' + esc(t) + ' 的颜色">' +
+            '</label>' +
+            '<button class="btn tiny danger" data-act="tag-remove" data-tag="' + esc(t) + '" title="删除标签（该标签会从使用它的主机上移除）">删除</button>' +
+          '</div>';
+        }).join('');
+        if (untagged) {
+          rows += '<div class="tag-manage-row" data-tag-row="">' +
+            tagBadgeHtml('') +
+            '<span class="muted small">' + untagged + ' 台主机</span><span class="spacer"></span>' +
+            '<span class="small muted">' + L('未设置标签', 'No label set') + '</span>' +
+          '</div>';
+        }
+        if (!rows) rows = '<div class="hint-box">还没有标签。在下方输入名称并选择颜色即可新增；没有标签的主机显示为“' + esc(untaggedLabel()) + '”。</div>';
+        body.innerHTML = '<div class="tag-manage-list">' + rows + '</div>' +
+          '<div class="field mt8"><span class="lbl">新增标签</span>' +
+            '<div class="field-row">' +
+              '<input id="tag-new" type="text" placeholder="例如：生产 / 测试 / 预发">' +
+              '<label class="tag-color-btn" title="选择新标签的颜色（点击打开取色器）">' +
+                '<input type="color" id="tag-new-color" class="tag-color-input" value="' + esc(tagsModalColor) + '" aria-label="新标签颜色">' +
+              '</label>' +
+              '<button class="btn small primary" data-act="tag-add">添加</button>' +
+            '</div>' +
+            '<div class="tag-palette" id="tag-new-palette">' + TAG_PALETTE.map(function (c) {
+              return '<button type="button" class="tag-palette-swatch' + (c.toLowerCase() === String(tagsModalColor).toLowerCase() ? ' active' : '') + '" data-act="tag-color-preset" data-color="' + c + '" style="background:' + c + '" title="' + c + '" aria-label="选择颜色 ' + c + '"></button>';
+            }).join('') + '</div>' +
+          '</div>' +
+          '<div class="hint small muted">点击色块选择颜色，或点右侧取色器自定义颜色；标签颜色会用在主机列表、主机编辑、任务列表与运行配置等位置。一台主机可以有多个标签；删除标签后，该标签会从主机上移除；没有标签的主机显示为“' + esc(untaggedLabel()) + '”。所有标签都可以删除。</div>';
+        var renameInput = $('#tag-rename-input', body);
+        if (renameInput) {
+          try { renameInput.focus(); renameInput.select(); } catch (e) { /* ignore */ }
+          renameInput.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter') { ev.preventDefault(); commitTagRename(tagsModalEditing); }
+            else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); tagsModalEditing = null; openTagsModal(); }
+          });
+        }
       }
     });
   }
@@ -1222,7 +1867,7 @@
       var p = profileById(e.profileId);
       var h = hostById(e.sshId);
       return '<div class="card-sub' + (e.active ? '' : ' muted') + '">' + (e.active ? '● ' : '○ ') + esc(p ? p.name : ('上传配置 #' + e.profileId)) +
-        ' → ' + esc(h ? (h.username + '@' + h.ip) : ('主机 #' + e.sshId)) + (e.active ? '' : '（未启用）') + '</div>';
+        ' → ' + esc(h ? (h.username + '@' + h.ip) : ('主机 #' + e.sshId)) + (h ? ' ' + tagBadgesHtml(h.tags) : '') + (e.active ? '' : '（未启用）') + '</div>';
     }).join('');
     var isDefault = !!g.active;
     return '<div class="card">' +
@@ -1249,7 +1894,7 @@
       var p = profileById(e.profileId);
       var h = hostById(e.sshId);
       return '<div class="card-sub' + (e.active ? '' : ' muted') + '">' + (e.active ? '● ' : '○ ') + esc(p ? p.name : ('上传配置 #' + e.profileId)) +
-        ' → ' + esc(h ? (h.username + '@' + h.ip) : ('主机 #' + e.sshId)) + (e.active ? '' : '（未启用）') + '</div>';
+        ' → ' + esc(h ? (h.username + '@' + h.ip) : ('主机 #' + e.sshId)) + (h ? ' ' + tagBadgesHtml(h.tags) : '') + (e.active ? '' : '（未启用）') + '</div>';
     }).join('');
     var idAttr = esc(rc.id || '');
     var sourceBadge = rc.origin === 'panel'
@@ -1269,6 +1914,7 @@
   }
 
   function renderDeploy() {
+    tagTipHide();
     var root = $('#tab-deploy');
     if (!root) return;
     var runConfigs = (S.state && S.state.runConfigs) || [];
@@ -1287,6 +1933,7 @@
     }
     html += '<div class="hint small muted mt8">说明：在 IDE 中手动新建且从未运行过的运行配置不会自动出现在这里（SDK 未提供枚举已保存运行配置的接口），在 IDE 里运行一次即可按快照同步；运行配置由 IDE 的「运行/调试配置」编辑与执行，卡片上的「在 IDE 中打开」会定位到该配置。原「部署分组」为旧版配置，仍保存在配置中并可通过 deploy-default 等命令/快捷键使用，但不再在部署页展示。</div>';
     root.innerHTML = html;
+    layoutTagStacks(root);
   }
 
   var groupDraft = null;
@@ -1317,7 +1964,7 @@
     }
     var rows = g.entries.map(function (e, i) {
       var hostOpts = hosts.map(function (h) {
-        return '<option value="' + h.id + '"' + (h.id === e.sshId ? ' selected' : '') + '>' + esc(h.username + '@' + h.ip + ':' + h.port + ' [' + (h.tag || 'Default') + ']') + '</option>';
+        return '<option value="' + h.id + '"' + (h.id === e.sshId ? ' selected' : '') + '>' + esc(h.username + '@' + h.ip + ':' + h.port + ' [' + hostTagText(h) + ']') + '</option>';
       }).join('');
       var hostProfiles = profiles.filter(function (p) { return p.sshId === e.sshId; });
       var profOpts = hostProfiles.length ? hostProfiles.map(function (p) {
@@ -1519,6 +2166,7 @@
   }
 
   function renderConsole() {
+    tagTipHide();
     var consoleEl = $('#console');
     if (!consoleEl) return;
     consoleEl.classList.toggle('collapsed', !!S.consoleCollapsed);
@@ -1558,10 +2206,16 @@
     targets.forEach(function (t) {
       var label = STATUS_TEXT[t.status] || t.status;
       var extra = t.status === 'running' && t.activeLabel ? ' · ' + t.activeLabel : (t.error ? ' · ' + t.error : '');
+      var hostTags = Array.isArray(t.hostTags) ? t.hostTags : [];
+      var hostDisp = t.host || '';
+      if (hostTags.length) {
+        var suf = ' [' + hostTags.join(', ') + ']';
+        if (hostDisp.indexOf(suf) >= 0) hostDisp = hostDisp.replace(suf, '');
+      }
       html += '<div class="target-row' + (S.selectedTarget === t.id ? ' active' : '') + '" data-act="target-select" data-id="' + t.id + '" title="' + esc((t.error || '')) + '">' +
         '<span class="dot ' + t.status + '"></span>' +
         '<span class="t-name">' + esc(t.name) + '</span>' +
-        '<span class="t-host">' + esc(t.host) + '</span>' +
+        '<span class="t-host">' + '<span class="t-host-name">' + esc(hostDisp) + '</span>' + (hostTags.length ? '<span class="t-host-tags">' + tagBadgesHtml(hostTags) + '</span>' : '') + '</span>' +
         '<span class="progress ' + t.status + '"><i style="width:' + (t.percent || 0) + '%"></i></span>' +
         '<span class="t-status st-' + t.status + '">' + esc(label + (t.totalSteps ? ' ' + t.doneSteps + '/' + t.totalSteps : '')) + '</span>' +
       '</div>';
@@ -1570,6 +2224,7 @@
       }
     });
     targetsEl.innerHTML = html;
+    layoutTagStacks(targetsEl);
     renderConsoleLog(true);
   }
 
@@ -1678,6 +2333,44 @@
       S.sftp.splitRatio = saved;
       persistUi({ sftpSplitRatio: saved });
     }
+  }
+
+  var SFTP_HOST_MIN_W = 90; // px kept for the host selector / tag area when dragging
+  // Default host-bar split: 85% selector / 15% tag area (null = default).
+  var SFTP_HOST_DEFAULT_RATIO = 0.85;
+
+  // Host bar split: share of the host selector (0..1) vs the tag area; the
+  // Connect/Disconnect button is fixed and not part of the split.
+  // Default 85/15 (selector 85%, tag area 15%).
+  function sftpHostRatio() {
+    return (typeof S.sftp.hostRatio === 'number' && isFinite(S.sftp.hostRatio)) ? S.sftp.hostRatio : SFTP_HOST_DEFAULT_RATIO;
+  }
+  function sftpHostBarAvail() {
+    var bar = $('#sftp-hostbar');
+    if (!bar) return 0;
+    var sp = $('#sftp-host-splitter');
+    var btn = bar.querySelector('[data-act="sftp-connect"]');
+    return Math.max(0, bar.clientWidth - (sp ? sp.offsetWidth : 0) - (btn ? btn.offsetWidth : 0) - 8);
+  }
+  function sftpClampHostRatio(r) {
+    var avail = sftpHostBarAvail();
+    if (!(avail > 0)) return Math.max(0.05, Math.min(0.95, r));
+    var minR = Math.min(0.5, SFTP_HOST_MIN_W / avail);
+    return Math.max(minR, Math.min(1 - minR, r));
+  }
+  function sftpApplyHostRatio(save) {
+    var ratio = sftpHostRatio();
+    var sel = $('#sftp-host-sel'), tags = $('#sftp-host-tags');
+    if (sel) sel.style.flexGrow = String(ratio);
+    if (tags) tags.style.flexGrow = String(1 - ratio);
+    var sp = $('#sftp-host-splitter');
+    if (sp) sp.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+    if (save) {
+      var saved = (S.sftp.hostRatio == null) ? null : Math.round(S.sftp.hostRatio * 1000) / 1000;
+      S.sftp.hostRatio = saved;
+      persistUi({ sftpHostRatio: saved });
+    }
+    if (tags) layoutTagStack(tags.querySelector('.tag-badges'));
   }
 
   function sftpStateOf(pane) {
@@ -2104,6 +2797,7 @@
   function sftpRemoteVisibleEntries() { return sftpVisibleEntries('remote'); }
 
   function renderSftp() {
+    tagTipHide();
     var root = $('#tab-sftp');
     if (!root) return;
     // Re-rendering replaces the pane list elements; remember their scroll
@@ -2122,22 +2816,27 @@
       return;
     }
     if (hostId && !S.sftp.hostId) S.sftp.hostId = hostId;
+    var sftpHost = hostById(S.sftp.hostId || hostId);
     var r = S.sftp.remote, l = S.sftp.local;
     var ratio = sftpSplitRatio();
-    var html = '<div class="toolbar">' +
-      '<span class="small muted">主机</span>' +
-      '<select data-change="sftp-host" class="grow" title="选择主机">' + hosts.map(function (h) {
-        return '<option value="' + h.id + '"' + (h.id === S.sftp.hostId ? ' selected' : '') + '>' + esc(h.username + '@' + h.ip + ':' + h.port + ' [' + (h.tag || 'Default') + ']' + (h.description ? ' — ' + h.description : '')) + '</option>';
-      }).join('') + '</select>' +
-      '<button class="btn small' + (S.sftp.connected ? '' : ' primary') + '" data-act="sftp-connect">' + (S.sftp.connected ? '断开' : '连接') + '</button>' +
-    '</div>';
-
-    html += '<datalist id="sftp-remote-history">' + S.sftp.remoteHistory.map(function (p) { return '<option value="' + esc(p) + '"></option>'; }).join('') + '</datalist>' +
+    var hostRatio = sftpHostRatio();
+    var hostOptions = hosts.map(function (h) {
+      return '<option value="' + h.id + '"' + (h.id === S.sftp.hostId ? ' selected' : '') + '>' + esc(h.username + '@' + h.ip + ':' + h.port + (h.description ? ' — ' + h.description : '')) + '</option>';
+    }).join('');
+    var html = '<datalist id="sftp-remote-history">' + S.sftp.remoteHistory.map(function (p) { return '<option value="' + esc(p) + '"></option>'; }).join('') + '</datalist>' +
       '<datalist id="sftp-local-history">' + S.sftp.localHistory.map(function (p) { return '<option value="' + esc(p) + '"></option>'; }).join('') + '</datalist>';
 
-    // Remote pane (path bar + toolbar + tree, same structure as the local pane)
+    // Remote pane: host bar (selector + resizable tag area + Connect) then the
+    // shared path bar / tools / tree.
     html += '<div class="sftp-panes">';
-    html += '<div class="pane pane-remote" style="flex-grow:' + ratio + '"><div class="pane-head"><span class="pane-title">远端</span>' +
+    html += '<div class="pane pane-remote" style="flex-grow:' + ratio + '">' +
+      '<div class="pane-hostbar" id="sftp-hostbar">' +
+        '<select id="sftp-host-sel" data-change="sftp-host" title="选择主机" style="flex:' + hostRatio + ' 1 0">' + hostOptions + '</select>' +
+        '<div class="hostbar-splitter" id="sftp-host-splitter" role="separator" aria-orientation="vertical" aria-label="调整主机选择框与标签区宽度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(hostRatio * 100) + '" tabindex="0" title="拖动调整主机选择框 / 标签区比例，双击恢复默认 85/15；聚焦后 ←/→ 微调，Home 复位"></div>' +
+        '<div class="pane-host-tags" id="sftp-host-tags" style="flex:' + (1 - hostRatio) + ' 1 0">' + (sftpHost ? tagBadgesHtml(sftpHost.tags) : '') + '</div>' +
+        '<button class="btn small' + (S.sftp.connected ? '' : ' primary') + '" data-act="sftp-connect">' + (S.sftp.connected ? '断开' : '连接') + '</button>' +
+      '</div>' +
+      '<div class="pane-head"><span class="pane-title">远端</span>' +
       '<button class="btn tiny" data-act="sftp-pane-up" data-pane="remote"' + (r.parent === null || r.parent === undefined ? ' disabled' : '') + ' title="上级目录（Parent Folder）">↑</button>' +
       '<button class="btn tiny" data-act="sftp-pane-home" data-pane="remote" title="主目录（~）">~</button>' +
       '<input class="path-input" id="sftp-remote-path" type="text" list="sftp-remote-history" autocomplete="off" value="' + esc(r.path || '') + '" placeholder="~" title="输入路径后按回车跳转；下拉可选择最近访问的目录">' +
@@ -2198,6 +2897,8 @@
     }
     if (nextRemote && remoteFocused) { try { nextRemote.focus({ preventScroll: true }); } catch (e) {} }
     if (nextLocal && localFocused) { try { nextLocal.focus({ preventScroll: true }); } catch (e) {} }
+    sftpApplyHostRatio(false);
+    layoutTagStacks(root);
   }
 
   function sftpSelectedEntries(pane) {
@@ -2271,7 +2972,7 @@
     var busy = S.hot.busy;
     var html = '<div class="toolbar"><span class="small muted">主机</span>' +
       '<select data-change="hot-host" class="grow">' + hosts.map(function (h) {
-        return '<option value="' + h.id + '"' + (h.id === S.hot.hostId ? ' selected' : '') + '>' + esc(h.username + '@' + h.ip + ':' + h.port + ' [' + (h.tag || 'Default') + ']') + '</option>';
+        return '<option value="' + h.id + '"' + (h.id === S.hot.hostId ? ' selected' : '') + '>' + esc(h.username + '@' + h.ip + ':' + h.port + ' [' + hostTagText(h) + ']') + '</option>';
       }).join('') + '</select>' +
       '<button class="btn small primary" data-act="hot-load-env"' + (busy ? ' disabled' : '') + '>检查环境 / 刷新进程</button></div>';
 
@@ -2513,7 +3214,7 @@
       if (preview.hosts.length) {
         html += '<div class="list">' + preview.hosts.map(function (h) {
           return '<div class="list-row"><span class="name"><span class="mono">' + esc(h.username + '@' + h.address) + '</span> ' + (h.description ? esc(h.description) : '') + '</span>' +
-            '<span class="badge tag">' + esc(h.tag || 'Default') + '</span>' +
+            tagBadgesHtml(h.tags, '', preview.tagColors) +
             (h.hasProxy ? '<span class="badge">代理</span>' : '') +
             (h.authType === 2 ? '<span class="badge">密钥</span>' : '<span class="badge">密码</span>') +
             '<span class="meta">命令 ' + h.commands + ' · 上传 ' + h.profiles + '</span></div>';
@@ -2523,6 +3224,7 @@
       }
     }
     body.innerHTML = html;
+    layoutTagStacks(body);
   }
 
   function renderImportFooter(foot) {
@@ -2589,7 +3291,7 @@
     openModal({
       title: '清除全部配置', size: 'narrow',
       render: function (body) {
-        body.innerHTML = '<div class="hint-box err">此操作会删除所有主机、命令、上传配置、部署分组并重置标签，且无法撤销。建议先导出备份。</div>' +
+        body.innerHTML = '<div class="hint-box err">此操作会删除所有主机、命令、上传配置、部署分组并清空标签（包括 Default，不再自动创建），且无法撤销。建议先导出备份。</div>' +
           '<div class="field"><span class="lbl">请输入 <span class="mono">Clean All Configuration</span> 以确认</span>' +
           '<input id="clean-phrase" type="text" autocomplete="off" placeholder="Clean All Configuration"></div>';
       },
@@ -2628,24 +3330,128 @@
       $$('#tab-hosts .host-row').forEach(function (row) { row.classList.toggle('selected', parseInt(row.getAttribute('data-id'), 10) === id); });
     },
     'host-filter-clear': function () { S.hostFilter.tag = ''; S.hostFilter.search = ''; renderHosts(); },
+    'host-tag-filter-toggle': function () {
+      var wrap = $('#host-tag-filter');
+      if (!wrap) return;
+      var menu = wrap.querySelector('.tag-filter-menu');
+      var btn = wrap.querySelector('.tag-filter-btn');
+      if (!menu || !btn) return;
+      var open = menu.classList.contains('hidden');
+      menu.classList.toggle('hidden', !open);
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open) {
+        var sel = menu.querySelector('.tag-filter-item.selected') || menu.querySelector('.tag-filter-item');
+        if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: 'nearest' });
+      }
+    },
+    'host-tag-filter-pick': function (el) {
+      S.hostFilter.tag = el.getAttribute('data-tag') || '';
+      renderHosts();
+    },
     'tags-manage': function () { openTagsModal(); },
     'tag-add': async function () {
       var inp = $('#tag-new');
       var v = inp ? inp.value.trim() : '';
       if (!v) { toast('请输入标签名。', 'warn'); return; }
-      try { await mutate('add-tag', { tag: v }); openTagsModal(); } catch (e) { showError(e); }
+      if (isReservedTagName(v)) { toast('“无标签 / Untagged”是系统保留名称，不能用作标签名。', 'warn'); return; }
+      if ((S.state.config.serverTags || []).indexOf(v) >= 0) { toast('标签“' + v + '”已存在。', 'warn'); return; }
+      var colorEl = $('#tag-new-color');
+      var color = colorEl ? colorEl.value : tagsModalColor;
+      tagsModalColor = color;
+      try { await mutate('add-tag', { tag: v, color: color }); openTagsModal(); } catch (e) { showError(e); }
+    },
+    'tag-rename-start': function (el) {
+      tagsModalEditing = el.getAttribute('data-tag') || '';
+      openTagsModal();
+    },
+    'tag-rename-save': function (el) { commitTagRename(el.getAttribute('data-tag') || tagsModalEditing); },
+    'tag-rename-cancel': function () { tagsModalEditing = null; openTagsModal(); },
+    'tag-color-preset': function (el) {
+      var color = el.getAttribute('data-color') || '#3574f0';
+      tagsModalColor = color;
+      var input = $('#tag-new-color');
+      if (input) input.value = color;
+      $$('#tag-new-palette .tag-palette-swatch').forEach(function (b) {
+        b.classList.toggle('active', (b.getAttribute('data-color') || '').toLowerCase() === color.toLowerCase());
+      });
     },
     'tag-remove': async function (el) {
       var tag = el.getAttribute('data-tag');
-      var ok = await confirmModal('删除标签', '确定删除标签“' + tag + '”吗？使用该标签的主机会归入 Default。', '删除', true);
+      var ok = await confirmModal('删除标签', '确定删除标签“' + tag + '”吗？该标签会从所有使用它的主机上移除（只使用该标签的主机将变为“' + untaggedLabel() + '”）。', '删除', true);
       if (!ok) return;
-      try { await mutate('remove-tag', { tag: tag }); openTagsModal(); } catch (e) { showError(e); }
+      try {
+        await mutate('remove-tag', { tag: tag });
+        if (tagsModalEditing === tag) tagsModalEditing = null;
+        openTagsModal();
+      } catch (e) { showError(e); }
     },
     'host-menu': function (el) { openHostMenu(parseInt(el.getAttribute('data-id'), 10)); },
     'host-edit': function (el) {
       var h = hostById(parseInt(el.getAttribute('data-id'), 10));
       if (topModal()) topModal().close();
       if (h) { currentEditingHost = h; openHostEditor(h); }
+    },
+    'he-tag-toggle': function () {
+      var menu = $('#he-tag-menu');
+      var input = $('#he-tag');
+      if (!menu || !input) return;
+      var show = menu.classList.contains('hidden');
+      if (show) hostEditorTagRefresh();
+      menu.classList.toggle('hidden', !show);
+      input.setAttribute('aria-expanded', show ? 'true' : 'false');
+      if (show) input.focus();
+    },
+    'he-tag-pick': function (el) { hostEditorToggleTag(el.getAttribute('data-tag') || ''); },
+    'he-tag-unpick': function (el) {
+      var tag = el.getAttribute('data-tag') || '';
+      hostEditorTags = hostEditorTags.filter(function (t) { return t !== tag; });
+      hostEditorTagRefresh();
+    },
+    'he-tag-create': function (el) {
+      var tag = (el.getAttribute('data-tag') || '').trim();
+      if (isReservedTagName(tag)) { toast('“无标签 / Untagged”是系统保留名称，不能用作标签名。', 'warn'); return; }
+      hostEditorCreateTag(tag);
+    },
+    'he-proxy-toggle': function () {
+      var combo = $('#he-proxy-combo');
+      if (!combo) return;
+      var menu = combo.querySelector('.host-picker-menu');
+      var btn = combo.querySelector('.host-picker-btn');
+      var hidden = combo.querySelector('#he-proxy');
+      if (!menu || !btn) return;
+      if (menu.classList.contains('hidden')) {
+        var cur = hidden && hidden.value ? parseInt(hidden.value, 10) || 0 : 0;
+        var hostId = currentEditingHost ? currentEditingHost.id : 0;
+        var hosts = (S.state.config.sshServers || []).filter(function (s) { return s.id !== hostId; });
+        menu.innerHTML = hostPickerMenuHtml(hosts, cur);
+        menu.classList.remove('hidden');
+        btn.setAttribute('aria-expanded', 'true');
+        layoutTagStacks(menu);
+        syncHostPickerTitles(menu);
+        var sel = menu.querySelector('.host-picker-item.selected') || menu.querySelector('.host-picker-item');
+        if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: 'nearest' });
+      } else {
+        menu.classList.add('hidden');
+        btn.setAttribute('aria-expanded', 'false');
+      }
+    },
+    'he-proxy-pick': function (el) {
+      var combo = $('#he-proxy-combo');
+      if (!combo) return;
+      var id = parseInt(el.getAttribute('data-id'), 10) || 0;
+      var hidden = combo.querySelector('#he-proxy');
+      if (hidden) hidden.value = id ? String(id) : '';
+      var face = combo.querySelector('#he-proxy-face');
+      if (face) face.innerHTML = hostPickerFaceHtml(id);
+      var menu = combo.querySelector('.host-picker-menu');
+      var btn = combo.querySelector('.host-picker-btn');
+      if (menu) menu.classList.add('hidden');
+      if (btn) {
+        btn.setAttribute('aria-expanded', 'false');
+        try { btn.focus(); } catch (e) { /* ignore */ }
+      }
+      layoutTagStacks(combo);
+      syncHostPickerTitles(combo);
     },
     'he-browse-key': async function () {
       try {
@@ -2672,7 +3478,7 @@
         id: currentEditingHost ? currentEditingHost.id : 0,
         uid: currentEditingHost ? currentEditingHost.uid : '',
         ip: ip, port: port, username: username,
-        tag: ($('#he-tag', body) ? $('#he-tag', body).value.trim() : '') || 'Default',
+        tags: hostEditorTags.slice(),
         description: $('#he-desc', body) ? $('#he-desc', body).value.trim() : '',
         proxy: proxyVal ? parseInt(proxyVal, 10) : null,
         authType: authType,
@@ -3248,7 +4054,15 @@
 
   // Change handlers for <select data-change="...">
   var CHANGES = {
-    'host-tag-filter': function (el) { S.hostFilter.tag = el.value; renderHosts(); },
+    'tag-color-change': async function (el) {
+      var tag = el.getAttribute('data-tag');
+      var color = el.value;
+      try {
+        await mutate('set-tag-color', { tag: tag, color: color });
+        if (S.tab === 'hosts') renderHosts();
+      } catch (e) { showError(e); }
+      openTagsModal();
+    },
     'pe-cmd': function () {
       syncProfileDraftFromDom();
       refreshProfileEditor();
@@ -3307,7 +4121,33 @@
     }, 0);
   }
 
+  document.addEventListener('mouseover', function (e) {
+    var el = e.target && e.target.closest ? e.target.closest('.tag-badges[data-tags], #he-tag-chips[data-tags]') : null;
+    if (el) tagTipShow(el);
+    else if (tagTipFor) tagTipHide();
+  });
+  document.addEventListener('mouseout', function (e) {
+    var el = e.target && e.target.closest ? e.target.closest('.tag-badges[data-tags], #he-tag-chips[data-tags]') : null;
+    if (!el) return;
+    var to = e.relatedTarget;
+    if (to && el.contains(to)) return;
+    if (tagTipFor === el) tagTipHide();
+  });
+  window.addEventListener('scroll', tagTipHide, true);
+  window.addEventListener('resize', scheduleTagLayout);
+
   document.addEventListener('click', function (e) {
+    if (tagTipFor) tagTipHide();
+    var inTagCombo = e.target.closest ? e.target.closest('.tag-combo') : null;
+    if (!inTagCombo) {
+      $$('.tag-combo-menu').forEach(function (m) { m.classList.add('hidden'); });
+      $$('.tag-combo input').forEach(function (i) { i.setAttribute('aria-expanded', 'false'); });
+    }
+    var inTagFilter = e.target.closest ? e.target.closest('.tag-filter') : null;
+    if (!inTagFilter) {
+      $$('.tag-filter-menu').forEach(function (m) { m.classList.add('hidden'); });
+      $$('.tag-filter-btn').forEach(function (b) { b.setAttribute('aria-expanded', 'false'); });
+    }
     var el = e.target.closest ? e.target.closest('[data-act]') : null;
     if (!el) return;
     var act = el.getAttribute('data-act');
@@ -3330,6 +4170,12 @@
     if (sp) {
       S.sftp.splitRatio = null;
       sftpApplySplitRatio(true);
+      return;
+    }
+    var hsp = e.target.closest ? e.target.closest('#sftp-host-splitter') : null;
+    if (hsp) {
+      S.sftp.hostRatio = null;
+      sftpApplyHostRatio(true);
       return;
     }
     var el = e.target.closest ? e.target.closest('[data-act]') : null;
@@ -3421,6 +4267,34 @@
       return;
     }
 
+    var hsp = target.closest('#sftp-host-splitter');
+    if (hsp) {
+      var bar = $('#sftp-hostbar'), sel = $('#sftp-host-sel'), tags = $('#sftp-host-tags');
+      if (!bar || !sel || !tags) return;
+      e.preventDefault();
+      var selW = sel.getBoundingClientRect().width;
+      var tagsW = tags.getBoundingClientRect().width;
+      var total = Math.max(1, selW + tagsW);
+      var startX = e.clientX;
+      var moved = false;
+      function onHostMove(ev) {
+        moved = true;
+        var newW = Math.max(SFTP_HOST_MIN_W, Math.min(total - SFTP_HOST_MIN_W, selW + (ev.clientX - startX)));
+        S.sftp.hostRatio = newW / total;
+        sftpApplyHostRatio(false);
+      }
+      function onHostUp() {
+        document.removeEventListener('mousemove', onHostMove);
+        document.removeEventListener('mouseup', onHostUp);
+        document.body.classList.remove('hostbar-resizing');
+        if (moved) sftpApplyHostRatio(true);
+      }
+      document.body.classList.add('hostbar-resizing');
+      document.addEventListener('mousemove', onHostMove);
+      document.addEventListener('mouseup', onHostUp);
+      return;
+    }
+
     var sp = target.closest('.sftp-splitter');
     if (!sp) return;
     var box = $('.sftp-panes');
@@ -3459,6 +4333,16 @@
       var step = e.shiftKey ? 0.1 : 0.05;
       S.sftp.splitRatio = sftpClampSplitRatio(sftpSplitRatio() + (e.key === 'ArrowDown' ? step : -step));
       sftpApplySplitRatio(true);
+      return;
+    }
+    var hsp = target.closest('#sftp-host-splitter');
+    if (hsp) {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home') return;
+      e.preventDefault();
+      if (e.key === 'Home') { S.sftp.hostRatio = null; sftpApplyHostRatio(true); return; }
+      var hstep = e.shiftKey ? 0.1 : 0.05;
+      S.sftp.hostRatio = sftpClampHostRatio(sftpHostRatio() + (e.key === 'ArrowRight' ? hstep : -hstep));
+      sftpApplyHostRatio(true);
       return;
     }
     var crz = target.closest('#console-resizer');

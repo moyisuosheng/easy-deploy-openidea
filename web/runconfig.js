@@ -15,7 +15,7 @@
   var RC = api && api.runConfig ? api.runConfig : null;
 
   var snap = null;
-  var backend = { servers: [], profiles: [] };
+  var backend = { servers: [], profiles: [], tagColors: {} };
   var backendError = '';
   var rows = [];
   var parallel = false;
@@ -85,6 +85,7 @@
       msgNotInOpenIDEA: 'Not running inside OpenIDEA',
       msgRpcTimeout: 'The plugin did not respond ({op})',
       msgRpcError: 'The plugin returned an error',
+      untagged: 'Untagged',
       errSep: '; '
     },
     zh: {
@@ -138,6 +139,7 @@
       msgNotInOpenIDEA: '当前不在 OpenIDEA 中',
       msgRpcTimeout: '插件未响应（{op}）',
       msgRpcError: '插件返回错误',
+      untagged: '无标签',
       errSep: '；'
     }
   };
@@ -237,7 +239,8 @@
       var data = await rpc('runconfig-state');
       backend = {
         servers: Array.isArray(data && data.servers) ? data.servers : [],
-        profiles: Array.isArray(data && data.profiles) ? data.profiles : []
+        profiles: Array.isArray(data && data.profiles) ? data.profiles : [],
+        tagColors: (data && data.tagColors && typeof data.tagColors === 'object') ? data.tagColors : {}
       };
       backendError = '';
       // The IDE may have switched UI language since the last load.
@@ -254,6 +257,131 @@
   function serverById(id) {
     for (var i = 0; i < backend.servers.length; i++) if (backend.servers[i].id === id) return backend.servers[i];
     return null;
+  }
+
+  // Tag colors follow the panel: stored per tag, falling back to a fixed
+  // palette by tag order when the config has no explicit color yet.
+  var TAG_PALETTE = ['#3574f0', '#16a34a', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#ea580c', '#4f46e5', '#0d9488', '#9333ea'];
+  function tagColorOf(tag) {
+    var t = tag || '';
+    if (!t) return '#8b95a5';
+    var c = backend.tagColors && backend.tagColors[t];
+    if (typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c)) return c.toLowerCase();
+    var idx = 0;
+    for (var i = 0; i < backend.servers.length; i++) {
+      if ((backend.servers[i].tags || []).indexOf(t) >= 0) { idx = i; break; }
+    }
+    return TAG_PALETTE[idx % TAG_PALETTE.length];
+  }
+  function tagChipHtml(tag) {
+    var name = tag || '';
+    var c = tagColorOf(name);
+    return '<span class="rc-tag" style="color:' + c + ';background:color-mix(in srgb, ' + c + ' 15%, transparent);border-color:color-mix(in srgb, ' + c + ' 38%, transparent)">' + esc(name || t('untagged')) + '</span>';
+  }
+  // Colored chips for a host's tags; one gray Untagged / 无标签 chip when the
+  // host has no tags. Every chip is rendered and a layout pass folds whichever
+  // don't fit into a stacked "+N" chip (no fixed maximum); hovering the stack
+  // opens #rc-tag-tip with every tag.
+  function tagChipsHtml(tags) {
+    var list = (tags || []).filter(function (x) { return !!x; });
+    if (!list.length) {
+      return '<span class="rc-tag-stack" data-tags="' + esc(JSON.stringify([''])) + '">' + tagChipHtml('') +
+        '<span class="rc-tag rc-tag-more rc-tag-hidden"></span></span>';
+    }
+    return '<span class="rc-tag-stack" data-tags="' + esc(JSON.stringify(list)) + '">' +
+      list.map(function (x) { return tagChipHtml(x); }).join('') +
+      '<span class="rc-tag rc-tag-more rc-tag-hidden"></span></span>';
+  }
+  function layoutRcTagStack(stack) {
+    if (!stack || !stack.isConnected) return;
+    stack.classList.remove('stacked');
+    var chips = Array.prototype.slice.call(stack.querySelectorAll(':scope > .rc-tag:not(.rc-tag-more)'));
+    var moreEl = stack.querySelector(':scope > .rc-tag.rc-tag-more');
+    chips.forEach(function (c) { c.classList.remove('rc-tag-hidden'); });
+    var widths = chips.map(function (c) { return c.getBoundingClientRect().width; });
+    var avail = stack.clientWidth;
+    if (!(avail > 0)) return;
+    var total = chips.length;
+    if (total <= 1) { if (moreEl) moreEl.classList.add('rc-tag-hidden'); return; }
+    var full = 0;
+    for (var i = 0; i < total; i++) full += widths[i];
+    full += 4 * (total - 1);
+    if (full <= avail + 0.5) { if (moreEl) moreEl.classList.add('rc-tag-hidden'); return; }
+    var moreW = 0;
+    if (moreEl) {
+      moreEl.textContent = '+' + total;
+      moreEl.classList.remove('rc-tag-hidden');
+      moreW = moreEl.getBoundingClientRect().width;
+      moreEl.classList.add('rc-tag-hidden');
+    }
+    var k = total - 1;
+    for (; k >= 0; k--) {
+      var need;
+      if (k === 0) need = moreW;
+      else {
+        var s = 0;
+        for (var j = 0; j < k; j++) s += widths[j];
+        need = s + 4 * k + moreW;
+      }
+      if (need <= avail + 0.5) break;
+    }
+    if (k < 0) k = 0;
+    chips.forEach(function (c, idx) { c.classList.toggle('rc-tag-hidden', idx >= k); });
+    if (moreEl) {
+      if (k < total) {
+        moreEl.textContent = '+' + (total - k);
+        moreEl.classList.remove('rc-tag-hidden');
+      } else {
+        moreEl.classList.add('rc-tag-hidden');
+      }
+    }
+    stack.classList.toggle('stacked', k >= 1);
+  }
+  function layoutRcTagStacks(root) {
+    var stacks = (root || document).querySelectorAll('.rc-tag-stack[data-tags]');
+    for (var i = 0; i < stacks.length; i++) layoutRcTagStack(stacks[i]);
+  }
+  var tagLayoutTimer = 0;
+  function scheduleRcTagLayout() {
+    if (tagLayoutTimer) return;
+    tagLayoutTimer = setTimeout(function () { tagLayoutTimer = 0; layoutRcTagStacks(document); }, 20);
+  }
+
+  var tagTipEl = null;
+  var tagTipFor = null;
+  function tagTipEnsure() {
+    if (!tagTipEl) {
+      tagTipEl = document.createElement('div');
+      tagTipEl.id = 'rc-tag-tip';
+      tagTipEl.className = 'rc-tag-tip hidden';
+      tagTipEl.setAttribute('role', 'tooltip');
+      document.body.appendChild(tagTipEl);
+    }
+    return tagTipEl;
+  }
+  function tagTipHide() {
+    tagTipFor = null;
+    if (tagTipEl) tagTipEl.classList.add('hidden');
+  }
+  function tagTipShow(hostEl) {
+    var raw = hostEl && hostEl.getAttribute('data-tags');
+    if (!raw) return;
+    var list;
+    try { list = JSON.parse(raw); } catch (e) { return; }
+    if (!Array.isArray(list)) return;
+    if (tagTipFor === hostEl && tagTipEl && !tagTipEl.classList.contains('hidden')) return;
+    tagTipFor = hostEl;
+    var tags = list.filter(function (x) { return !!x; });
+    var tip = tagTipEnsure();
+    tip.innerHTML = tags.length ? tags.map(function (x) { return tagChipHtml(x); }).join('') : tagChipHtml('');
+    tip.classList.remove('hidden');
+    var r = hostEl.getBoundingClientRect();
+    var tr = tip.getBoundingClientRect();
+    var left = Math.min(Math.max(6, r.left), Math.max(6, window.innerWidth - tr.width - 6));
+    var top = r.bottom + 6;
+    if (top + tr.height > window.innerHeight - 6) top = Math.max(6, r.top - tr.height - 6);
+    tip.style.left = Math.round(left) + 'px';
+    tip.style.top = Math.round(top) + 'px';
   }
   function profileById(id) {
     for (var i = 0; i < backend.profiles.length; i++) if (backend.profiles[i].id === id) return backend.profiles[i];
@@ -362,8 +490,8 @@
     var serverText, serverTitle = '', profileText, profileTitle = '', localText = '—', localTitle = '';
     var remoteText = '—', command = '';
     if (server) {
-      serverText = esc(server.ip + ':' + server.port);
-      serverTitle = esc([server.label, server.username + '@' + server.ip + ':' + server.port, server.tag].filter(Boolean).join(' · '));
+      serverText = '<span class="rc-server-cell"><span class="rc-ip">' + esc(server.ip + ':' + server.port) + '</span>' + tagChipsHtml(server.tags) + '</span>';
+      serverTitle = esc([server.label, server.username + '@' + server.ip + ':' + server.port, (server.tags || []).join(', ')].filter(Boolean).join(' · '));
     } else {
       serverText = '<span class="missing">' + esc(t('msgDeletedHost')) + esc(row.sshId) + '</span>';
     }
@@ -394,6 +522,7 @@
   }
 
   function renderTable() {
+    tagTipHide();
     var tbody = $('rc-tbody');
     if (!tbody) return;
     tbody.innerHTML = rows.map(rowHtml).join('');
@@ -403,6 +532,7 @@
     if (parallelBox) parallelBox.checked = !!parallel;
     var removeBtn = $('rc-remove');
     if (removeBtn) removeBtn.disabled = !(selectedIndex >= 0 && selectedIndex < rows.length);
+    layoutRcTagStacks(tbody);
   }
 
   var backendLoaded = false;
@@ -472,17 +602,18 @@
 
   function renderPicker() {
     if (!picker) return;
+    tagTipHide();
     var serverQuery = picker.serverQuery.trim().toLowerCase();
     var profileQuery = picker.profileQuery.trim().toLowerCase();
     var servers = backend.servers.filter(function (s) {
       if (!serverQuery) return true;
-      return matches(s.label, serverQuery) || matches(s.ip, serverQuery) || matches(s.username, serverQuery) || matches(s.tag, serverQuery);
+      return matches(s.label, serverQuery) || matches(s.ip, serverQuery) || matches(s.username, serverQuery) || matches((s.tags || []).join(' '), serverQuery);
     });
     var serverHtml = servers.length ? servers.map(function (s) {
       var selected = s.id === picker.serverId;
-      var sub = [s.label, s.username + '@' + s.tag].filter(Boolean).join(' · ');
+      var sub = [s.label, s.username + '@' + s.ip].filter(Boolean).join(' · ');
       return '<div class="rc-item' + (selected ? ' selected' : '') + '" data-server="' + s.id + '">' +
-        '<span class="rc-item-main mono">' + esc(s.ip + ':' + s.port) + '</span>' +
+        '<span class="rc-item-main mono rc-server-cell"><span class="rc-ip">' + esc(s.ip + ':' + s.port) + '</span>' + tagChipsHtml(s.tags) + '</span>' +
         '<span class="rc-item-sub">' + esc(sub) + '</span></div>';
     }).join('') : '<div class="rc-list-empty">' + esc(t('listNoServerMatch')) + '</div>';
     $('rc-server-list').innerHTML = serverHtml;
@@ -509,6 +640,7 @@
     }
     $('rc-profile-list').innerHTML = profileHtml;
     updatePickerFooter();
+    layoutRcTagStacks(document);
   }
 
   function pickerHint(text, isError) {
@@ -680,6 +812,20 @@
         closePicker();
       }
     }, true);
+    document.addEventListener('mouseover', function (event) {
+      var el = event.target && event.target.closest ? event.target.closest('.rc-tag-stack[data-tags]') : null;
+      if (el) tagTipShow(el);
+      else if (tagTipFor) tagTipHide();
+    });
+    document.addEventListener('mouseout', function (event) {
+      var el = event.target && event.target.closest ? event.target.closest('.rc-tag-stack[data-tags]') : null;
+      if (!el) return;
+      var to = event.relatedTarget;
+      if (to && el.contains(to)) return;
+      if (tagTipFor === el) tagTipHide();
+    });
+    window.addEventListener('scroll', tagTipHide, true);
+    window.addEventListener('resize', scheduleRcTagLayout);
   }
 
   // ------------------------------------------------------------------

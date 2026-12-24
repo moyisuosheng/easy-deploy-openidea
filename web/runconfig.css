@@ -279,3 +279,34 @@ html, body {
 }
 .rc-hint { font-size: 12px; color: var(--fg-muted); }
 .rc-hint.error { color: var(--danger); }
+.rc-tag {
+  display: inline-block; vertical-align: middle;
+  font-size: 10.5px; line-height: 15px; padding: 0 5px; border-radius: 8px;
+  border: 1px solid transparent; font-weight: 500;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* Only the hover bubble shows full tag text (wraps within its max width). */
+.rc-tag-tip .rc-tag {
+  display: inline-block; max-width: 240px; text-align: left;
+  white-space: normal; word-break: break-all; overflow-wrap: anywhere;
+}
+/* Server cell / picker row: IP stays fixed, the tag stack gets the remaining
+   width and folds overflowing tags into a stacked "+N" chip. */
+.rc-server-cell { display: flex; align-items: center; gap: 4px; min-width: 0; width: 100%; overflow: hidden; }
+.rc-server-cell .rc-ip { flex: 0 0 auto; white-space: nowrap; }
+.rc-server-cell .rc-tag-stack { flex: 0 1 auto; min-width: 0; }
+.rc-tag-stack { display: inline-flex; align-items: center; vertical-align: middle; max-width: 100%; overflow: hidden; min-width: 0; }
+.rc-tag-stack > .rc-tag { flex: 0 0 auto; max-width: 100%; }
+.rc-tag-stack > .rc-tag + .rc-tag { margin-left: 4px; }
+.rc-tag-hidden { display: none !important; }
+/* Overflow folds into a "+N" chip with normal spacing (no overlapping layers). */
+.rc-tag-stack .rc-tag.rc-tag-more {
+  background: var(--bg-elevated); color: var(--fg-muted); border-color: var(--border);
+}
+.rc-tag-tip {
+  position: fixed; z-index: 9999; max-width: 260px; padding: 6px 8px;
+  display: flex; flex-wrap: wrap; gap: 4px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .2); pointer-events: none;
+}
+.rc-tag-tip.hidden { display: none !important; }
