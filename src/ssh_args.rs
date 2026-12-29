@@ -13,6 +13,16 @@
 //!   signs in automatically; with no cached secret the terminal prompts the
 //!   user as usual.
 //!
+//! Private-key passphrases need extra care: the askpass helper returns the one
+//! secret it is given for *any* prompt. A passphrase is therefore only
+//! autofilled for a direct (single-hop) connection, with authentication
+//! restricted to public keys (`PreferredAuthentications=publickey`,
+//! `PasswordAuthentication=no`, `KbdInteractiveAuthentication=no`) so a
+//! declined key can never fall back to a remote password or
+//! keyboard-interactive prompt that would receive the local passphrase.
+//! Proxy chains (`-J`) do not forward `-o` options to jump hops and share the
+//! same helper, so passphrases are not autofilled across jump hosts at all.
+//!
 //! `sftp` commands are read from standard input instead of `-b batchfile`:
 //! `-b` turns on BatchMode, which skips password/passphrase authentication
 //! entirely (so neither sshpass nor askpass could answer the prompt).
@@ -75,6 +85,9 @@ pub enum AuthError {
     MultiplePasswords,
     /// Private-key authentication is selected but no key file is configured.
     EmptyKeyPath { host_id: i32, host: String },
+    /// The private key has a cached passphrase, but the host is reached
+    /// through a proxy chain; passphrase autofill is disabled across hops.
+    PassphraseProxyUnavailable { host_id: i32, host: String },
     /// A host's address or user name (target or a jump hop) would be parsed by
     /// OpenSSH as a command-line option or extra argument (option injection).
     InvalidHostIdentity { host: String },
@@ -90,6 +103,7 @@ impl AuthError {
             AuthError::SshpassUnavailable { .. } => "sshpass_unavailable",
             AuthError::MultiplePasswords => "multiple_passwords",
             AuthError::EmptyKeyPath { .. } => "empty_key_path",
+            AuthError::PassphraseProxyUnavailable { .. } => "passphrase_proxy_unavailable",
             AuthError::InvalidHostIdentity { .. } => "invalid_host_identity",
             AuthError::ProxyMissing { .. } => "proxy_missing",
             AuthError::ProxyCycle => "proxy_cycle",
@@ -114,6 +128,10 @@ impl fmt::Display for AuthError {
             AuthError::EmptyKeyPath { host, .. } => {
                 write!(f, "Private key authentication is selected for host [{host}] but no key file is configured.")
             }
+            AuthError::PassphraseProxyUnavailable { host, .. } => write!(
+                f,
+                "Host [{host}] uses a passphrase-protected private key through a proxy chain. The passphrase is not filled automatically across jump hosts; type it in an interactive terminal or load the key into ssh-agent."
+            ),
             AuthError::InvalidHostIdentity { host } => {
                 write!(f, "Host [{host}] has an invalid address or user name (it must not start with '-', or contain spaces or special characters).")
             }
@@ -311,6 +329,9 @@ pub fn build(
     //                                             user types it in the terminal
     //  * otherwise                             -> BatchMode=yes (agent or plain key)
     let mut secret_for_askpass: Option<String> = None;
+    // True when a private-key passphrase is being supplied automatically;
+    // authentication must then be restricted to public keys (see below).
+    let mut passphrase_autofilled = false;
     let interactive_askpass = interactive && !interactive_missing_password && io.askpass.is_some();
     let wrapper: Option<(Vec<String>, String)> = if let Some(pw) = &password_value {
         if io.sshpass {
@@ -329,19 +350,32 @@ pub fn build(
             return Err(AuthError::SshpassUnavailable { host_id, host });
         }
     } else if let Some(pp) = &passphrase_value {
-        if io.sshpass {
+        let (host_id, host) =
+            passphrase_host.clone().unwrap_or_else(|| (chain.target.id, chain.target.display_name()));
+        if !chain.jumps.is_empty() {
+            // `-J` does not forward `-o` options to jump hops and every hop
+            // inherits the same askpass helper / terminal, so a passphrase
+            // cannot be isolated per hop. Never autofill it across a proxy
+            // chain: the interactive terminal lets the user type it instead.
+            if interactive {
+                None
+            } else {
+                return Err(AuthError::PassphraseProxyUnavailable { host_id, host });
+            }
+        } else if io.sshpass {
+            passphrase_autofilled = true;
             Some((vec!["-P".to_owned(), "passphrase".to_owned(), "-e".to_owned()], pp.clone()))
         } else if interactive {
             if interactive_askpass {
+                passphrase_autofilled = true;
                 secret_for_askpass = Some(pp.clone());
             }
             None
         } else if io.askpass.is_some() {
+            passphrase_autofilled = true;
             secret_for_askpass = Some(pp.clone());
             None
         } else {
-            let (host_id, host) =
-                passphrase_host.unwrap_or_else(|| (chain.target.id, chain.target.display_name()));
             return Err(AuthError::SshpassUnavailable { host_id, host });
         }
     } else {
@@ -366,6 +400,21 @@ pub fn build(
     if io.keepalive && io.heartbeat_interval > 0 {
         push_opt(&mut opts, format!("ServerAliveInterval={}", io.heartbeat_interval.clamp(5, 3600)));
         push_opt(&mut opts, "ServerAliveCountMax=3".to_owned());
+    }
+    if passphrase_autofilled {
+        // The askpass helper returns the same secret for any prompt. Restrict
+        // the connection to public-key authentication so a declined key cannot
+        // fall back to a remote password / keyboard-interactive prompt, which
+        // would otherwise receive the local key passphrase.
+        push_opt(&mut opts, "PubkeyAuthentication=yes".to_owned());
+        push_opt(&mut opts, "PreferredAuthentications=publickey".to_owned());
+        push_opt(&mut opts, "PasswordAuthentication=no".to_owned());
+        push_opt(&mut opts, "KbdInteractiveAuthentication=no".to_owned());
+        // No jump hosts are present here; make sure a user ssh_config
+        // ProxyCommand / ProxyJump cannot add a hidden hop that would inherit
+        // the askpass helper without these restrictions.
+        push_opt(&mut opts, "ProxyCommand=none".to_owned());
+        push_opt(&mut opts, "ProxyJump=none".to_owned());
     }
     if batch_mode {
         push_opt(&mut opts, "BatchMode=yes".to_owned());
@@ -625,6 +674,7 @@ mod tests {
         assert!(cmd.args.iter().any(|a| a == "-i"));
         assert_eq!(cmd.env.iter().find(|(k, _)| k == "EASYDEPLOY_ASKPASS_SECRET").map(|(_, v)| v.as_str()), Some("key-secret"));
         assert!(opt_value(&cmd.args, "BatchMode").is_none());
+        assert_eq!(opt_value(&cmd.args, "PreferredAuthentications"), Some("PreferredAuthentications=publickey"));
     }
 
     #[test]
@@ -675,6 +725,9 @@ mod tests {
         assert_eq!(cmd.program, "sshpass");
         assert_eq!(cmd.args[..4], ["-P".to_owned(), "passphrase".to_owned(), "-e".to_owned(), "ssh".to_owned()]);
         assert_eq!(cmd.env[0].1, "key-secret");
+        assert_eq!(opt_value(&cmd.args, "PreferredAuthentications"), Some("PreferredAuthentications=publickey"));
+        assert_eq!(opt_value(&cmd.args, "PasswordAuthentication"), Some("PasswordAuthentication=no"));
+        assert_eq!(opt_value(&cmd.args, "KbdInteractiveAuthentication"), Some("KbdInteractiveAuthentication=no"));
         // without sshpass a plain key relies on the agent
         let plain = build(&chain, &Purpose::Exec("hostname".into()), &HashMap::new(), &io(false)).unwrap();
         assert_eq!(plain.program, "ssh");
@@ -720,6 +773,69 @@ mod tests {
             term.env.iter().find(|(k, _)| k == "EASYDEPLOY_ASKPASS_SECRET").map(|(_, v)| v.as_str()),
             Some("key-secret")
         );
+        assert_eq!(opt_value(&term.args, "PreferredAuthentications"), Some("PreferredAuthentications=publickey"));
+        assert_eq!(opt_value(&term.args, "PasswordAuthentication"), Some("PasswordAuthentication=no"));
+        assert_eq!(opt_value(&term.args, "KbdInteractiveAuthentication"), Some("KbdInteractiveAuthentication=no"));
+    }
+
+    #[test]
+    fn passphrase_autofill_restricts_auth_to_publickey_and_never_answers_remote_prompts() {
+        let mut s = servers();
+        s[2].auth_type = AUTH_PRIVATE_KEY;
+        s[2].pem_private_key = r"C:/keys/id_ed25519".into();
+        let chain = resolve_chain(&s, 3).unwrap();
+        let mut secrets = HashMap::new();
+        secrets.insert(3, Secrets { password: None, passphrase: Some("dummy-passphrase".into()) });
+        let askpass = IoOptions { sshpass: false, askpass: Some(r"C:/data/easydeploy-askpass.cmd".into()), ..Default::default() };
+        for purpose in [Purpose::Exec("id".into()), Purpose::Sftp, Purpose::Interactive] {
+            let cmd = build(&chain, &purpose, &secrets, &askpass).unwrap();
+            assert!(cmd.via_askpass, "{purpose:?}");
+            // With these options OpenSSH only attempts public-key auth, so the
+            // shared askpass helper is never asked for a remote password or
+            // keyboard-interactive answer; it only serves the local key prompt.
+            assert_eq!(opt_value(&cmd.args, "PubkeyAuthentication"), Some("PubkeyAuthentication=yes"));
+            assert_eq!(opt_value(&cmd.args, "PreferredAuthentications"), Some("PreferredAuthentications=publickey"));
+            assert_eq!(opt_value(&cmd.args, "PasswordAuthentication"), Some("PasswordAuthentication=no"));
+            assert_eq!(opt_value(&cmd.args, "KbdInteractiveAuthentication"), Some("KbdInteractiveAuthentication=no"));
+            assert_eq!(opt_value(&cmd.args, "IdentitiesOnly"), Some("IdentitiesOnly=yes"));
+            // User ssh_config must not inject an extra hop that shares the helper.
+            assert_eq!(opt_value(&cmd.args, "ProxyCommand"), Some("ProxyCommand=none"));
+            assert_eq!(opt_value(&cmd.args, "ProxyJump"), Some("ProxyJump=none"));
+            // The dummy passphrase travels only in the askpass environment.
+            assert!(!cmd.args.iter().any(|a| a.contains("dummy-passphrase")));
+            assert!(cmd.env.iter().any(|(k, v)| k == ASKPASS_SECRET_ENV && v == "dummy-passphrase"));
+        }
+        // The sshpass passphrase path (`-P passphrase` only matches passphrase
+        // prompts) gets the same publickey-only restriction.
+        let cmd = build(&chain, &Purpose::Exec("id".into()), &secrets, &io(true)).unwrap();
+        assert!(cmd.via_sshpass);
+        assert_eq!(opt_value(&cmd.args, "PreferredAuthentications"), Some("PreferredAuthentications=publickey"));
+        assert_eq!(opt_value(&cmd.args, "PasswordAuthentication"), Some("PasswordAuthentication=no"));
+        assert_eq!(opt_value(&cmd.args, "KbdInteractiveAuthentication"), Some("KbdInteractiveAuthentication=no"));
+    }
+
+    #[test]
+    fn passphrase_autofill_is_disabled_across_proxy_hops() {
+        let askpass = IoOptions { sshpass: false, askpass: Some(r"C:/data/easydeploy-askpass.cmd".into()), ..Default::default() };
+        // Jump #1 (key) -> target #2 (key with a cached passphrase).
+        let chain = resolve_chain(&servers(), 2).unwrap();
+        assert_eq!(chain.jumps.len(), 1);
+        let mut secrets = HashMap::new();
+        secrets.insert(2, Secrets { password: None, passphrase: Some("jump-or-target-pass".into()) });
+        // `-J` does not forward -o options to jump hops, so askpass passphrases
+        // are not injected at all for non-interactive commands.
+        let err = build(&chain, &Purpose::Exec("id".into()), &secrets, &askpass).unwrap_err();
+        assert_eq!(err.code(), "passphrase_proxy_unavailable");
+        assert!(err.to_string().contains("proxy chain"));
+        // sshpass passphrase autofill is disabled across hops as well.
+        let err = build(&chain, &Purpose::Exec("id".into()), &secrets, &io(true)).unwrap_err();
+        assert_eq!(err.code(), "passphrase_proxy_unavailable");
+        // An interactive terminal still opens; the user types the passphrase.
+        let term = build(&chain, &Purpose::Interactive, &secrets, &askpass).unwrap();
+        assert!(!term.via_askpass);
+        assert!(term.env.is_empty());
+        assert!(opt_value(&term.args, "BatchMode").is_none());
+        assert!(opt_value(&term.args, "PreferredAuthentications").is_none());
     }
 
     #[test]

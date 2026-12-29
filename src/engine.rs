@@ -10,12 +10,12 @@ use crate::model::{
     Command, Config, LocalFileEntry, SshServer, UploadProfile, AUTH_PASSWORD,
 };
 use crate::sftp;
-use crate::ssh_args::{self, AuthError, BuiltCommand, Purpose};
+use crate::ssh_args::{self, AuthError, BuiltCommand, Purpose, Secrets};
 use crate::{EasyDeploy, TICK_TIMER, VIEW_ID};
 use openidea_plugin::{host, Error, Invocation, NotificationLevel};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 // ---------------------------------------------------------------------------
 // Transfer progress constants
@@ -143,6 +143,7 @@ pub fn auth_error(err: &AuthError, cfg: &Config) -> OpError {
         AuthError::PasswordMissing { host_id, .. }
         | AuthError::SshpassUnavailable { host_id, .. }
         | AuthError::EmptyKeyPath { host_id, .. }
+        | AuthError::PassphraseProxyUnavailable { host_id, .. }
         | AuthError::ProxyMissing { host_id } => Some(*host_id),
         AuthError::MultiplePasswords | AuthError::ProxyCycle | AuthError::InvalidHostIdentity { .. } => None,
     };
@@ -165,6 +166,10 @@ pub fn auth_error(err: &AuthError, cfg: &Config) -> OpError {
             "key",
             format!("主机 [{host}] 选择了私钥认证，但尚未配置私钥文件路径。"),
         ),
+        AuthError::PassphraseProxyUnavailable { host, .. } => (
+            "sshpass",
+            format!("主机 [{host}] 使用带口令的私钥并经过代理链：为避免跳板机收到本机私钥口令，代理链下不会自动填充私钥口令。请在交互式终端中手动输入口令，或改用 ssh-agent / 无口令私钥。"),
+        ),
         AuthError::InvalidHostIdentity { host } => (
             "invalid_host",
             format!("主机 [{host}] 的地址或用户名不合法：不能以 `-` 开头，也不能包含空格或特殊字符。请检查主机配置。"),
@@ -183,6 +188,41 @@ pub fn auth_error(err: &AuthError, cfg: &Config) -> OpError {
         }),
         missing_capability: None,
     }
+}
+
+/// Resolves the secrets map used by the host editor's "test connection".
+///
+/// The form host usually carries the id of the host being edited, so a blank
+/// password / passphrase would otherwise fall back to the saved / cached secret
+/// hydrated for that host. That is only valid while the form still targets the
+/// same endpoint as the saved host: when the address, port or user name
+/// changed, the old secret belongs to a different server and must not be sent
+/// there. In that case only credentials typed in the form are used, while jump
+/// hosts keep their own session secrets.
+pub(crate) fn adhoc_test_secrets(
+    cached: &HashMap<i32, Secrets>,
+    target: &SshServer,
+    saved: Option<&SshServer>,
+    password: Option<String>,
+    passphrase: Option<String>,
+) -> (HashMap<i32, Secrets>, bool) {
+    let target_id = target.id;
+    let identity_changed = saved.is_some_and(|saved| !saved.same_identity(target));
+    let mut secrets = cached.clone();
+    if identity_changed {
+        secrets.remove(&target_id);
+    }
+    let mut sec = secrets.get(&target_id).cloned().unwrap_or_default();
+    if let Some(pw) = password.filter(|p| !p.is_empty()) {
+        sec.password = Some(pw);
+    }
+    if let Some(pp) = passphrase.filter(|p| !p.is_empty()) {
+        sec.passphrase = Some(pp);
+    }
+    if !sec.is_empty() {
+        secrets.insert(target_id, sec);
+    }
+    (secrets, identity_changed)
 }
 
 // ---------------------------------------------------------------------------
@@ -1580,19 +1620,26 @@ impl EasyDeploy {
             }
             None => ssh_args::Chain { jumps: Vec::new(), target: server },
         };
-        let ids: Vec<i32> = chain.hosts().iter().map(|h| h.id).collect();
+        let saved = self.cfg.server(chain.target.id).cloned();
+        let target_changed = saved.as_ref().is_some_and(|s| !s.same_identity(&chain.target));
+        // Never hydrate the saved secret of an edited host whose endpoint
+        // changed: it belongs to the old address / user, not the new one.
+        let ids: Vec<i32> = chain
+            .hosts()
+            .iter()
+            .filter(|h| !(target_changed && h.id == chain.target.id))
+            .map(|h| h.id)
+            .collect();
         self.hydrate_secrets(&ids);
-        let temp_id = chain.target.id;
-        let mut secrets = self.secrets.by_host.clone();
-        let mut sec = secrets.get(&temp_id).cloned().unwrap_or_default();
-        if let Some(pw) = password.filter(|p| !p.is_empty()) {
-            sec.password = Some(pw);
-        }
-        if let Some(pp) = passphrase.filter(|p| !p.is_empty()) {
-            sec.passphrase = Some(pp);
-        }
-        if !sec.is_empty() {
-            secrets.insert(temp_id, sec);
+        let (secrets, identity_changed) =
+            adhoc_test_secrets(&self.secrets.by_host, &chain.target, saved.as_ref(), password, passphrase);
+        if identity_changed
+            && chain.target.is_password_auth()
+            && secrets.get(&chain.target.id).and_then(|s| s.password.as_deref()).map_or(true, str::is_empty)
+        {
+            return Err(OpError::invalid(
+                "主机地址、端口或用户名已修改：不会复用原主机已保存的密码，请重新输入密码后再测试连接。",
+            ));
         }
         let sshpass = self.sshpass_available();
         let askpass = self.askpass_helper();
@@ -2440,6 +2487,52 @@ pub fn blank_command() -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adhoc_test_connection_does_not_reuse_secrets_after_identity_change() {
+        let saved = SshServer {
+            id: 9,
+            ip: "10.0.0.9".into(),
+            port: 22,
+            username: "ops".into(),
+            auth_type: AUTH_PASSWORD,
+            ..Default::default()
+        };
+        let mut cached = HashMap::new();
+        cached.insert(1, Secrets { password: Some("jump-secret".into()), passphrase: None });
+        cached.insert(9, Secrets { password: Some("saved-secret".into()), passphrase: Some("saved-pass".into()) });
+        // Same endpoint (even with surrounding spaces / default port) keeps the hydrated secret.
+        let same = SshServer { ip: " 10.0.0.9 ".into(), username: "ops".into(), port: 0, ..saved.clone() };
+        let (secrets, changed) = adhoc_test_secrets(&cached, &same, Some(&saved), None, None);
+        assert!(!changed);
+        assert_eq!(secrets.get(&9).and_then(|s| s.password.as_deref()), Some("saved-secret"));
+        // Changed address: the old secret must not be reused; jump secrets stay.
+        let changed_ip = SshServer { ip: "10.0.0.10".into(), ..saved.clone() };
+        let (secrets, changed) = adhoc_test_secrets(&cached, &changed_ip, Some(&saved), None, None);
+        assert!(changed);
+        assert!(secrets.get(&9).is_none());
+        assert_eq!(secrets.get(&1).and_then(|s| s.password.as_deref()), Some("jump-secret"));
+        let chain = ssh_args::Chain { jumps: Vec::new(), target: changed_ip.clone() };
+        let io = ssh_args::IoOptions { sshpass: true, ..Default::default() };
+        let err = ssh_args::build(&chain, &Purpose::Exec("id".into()), &secrets, &io).unwrap_err();
+        assert_eq!(err.code(), "password_missing");
+        // Newly typed credentials are used for the new endpoint.
+        let (secrets, _) = adhoc_test_secrets(
+            &cached,
+            &changed_ip,
+            Some(&saved),
+            Some("typed".into()),
+            Some("typed-pass".into()),
+        );
+        assert_eq!(secrets.get(&9).and_then(|s| s.password.as_deref()), Some("typed"));
+        assert_eq!(secrets.get(&9).and_then(|s| s.passphrase.as_deref()), Some("typed-pass"));
+        // Changing the port or the user name is a different identity too.
+        for alt in [SshServer { port: 2222, ..saved.clone() }, SshServer { username: "root".into(), ..saved.clone() }] {
+            let (secrets, changed) = adhoc_test_secrets(&cached, &alt, Some(&saved), None, None);
+            assert!(changed, "port / user change must invalidate saved secrets");
+            assert!(secrets.get(&9).is_none());
+        }
+    }
 
     #[test]
     fn mkdir_chain_lists_every_ancestor() {

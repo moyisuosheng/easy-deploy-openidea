@@ -561,8 +561,7 @@ impl EasyDeploy {
                 // Like easy-deploy (password keyed by user@host:port): changing where or
                 // as whom the host logs in forgets the session and saved secrets.
                 if let Some(old) = old {
-                    let identity_changed = old.ip != saved.ip || old.port != saved.port || old.username != saved.username;
-                    if identity_changed {
+                    if !old.same_identity(&saved) {
                         self.secrets.clear(saved.id);
                         self.hydration_tried.remove(&saved.id);
                         if self.saved_secrets.remove_host(saved.id) {

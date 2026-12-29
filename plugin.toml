@@ -1,6 +1,6 @@
 id = "moyisuosheng.easy-deploy"
 name = "Easy Deploy"
-version = "1.5.9"
+version = "1.5.10"
 description = "One-click SSH deployment for OpenIDEA: host book with proxy chains, reusable commands, upload profiles (SFTP/SCP, regex entries, exclude suffixes, pre/post commands), parallel deploy groups, SFTP panel, encrypted import/export and Arthas hot reload — a functional counterpart of the easy-deploy IntelliJ plugin, driven by your system OpenSSH client."
 authors = ["moyisuosheng"]
 license = "MIT"
@@ -8,7 +8,17 @@ homepage = "https://github.com/moyisuosheng/easy-deploy-openidea"
 categories = ["tools"]
 icon = "icons/easy-deploy.svg"
 change-notes = """
-1.5.9 — auto-fill the saved password / key passphrase in SSH terminals:
+1.5.10 — security hardening for credentials:
++- "Test connection" no longer reuses a saved / cached password or key passphrase
++  after the host's address, port or user name was changed in the editor; only
++  credentials typed in the form are used for the new endpoint.
++- Private-key passphrase autofill is only used for direct (single-hop)
++  connections and restricts SSH to public-key authentication, so a declined key
++  can never fall back to a remote password / keyboard-interactive prompt that
++  would receive the local passphrase. Passphrase autofill is disabled across
++  proxy chains (jump hops do not inherit the strict options); open an
++  interactive terminal and type the passphrase there instead.
++1.5.9 — auto-fill the saved password / key passphrase in SSH terminals:
 - Opening a terminal for a host whose password (or private-key passphrase) is
   saved now signs in automatically on Windows: the interactive ssh session uses
   the built-in askpass helper (`SSH_ASKPASS` + `SSH_ASKPASS_REQUIRE=force`), the

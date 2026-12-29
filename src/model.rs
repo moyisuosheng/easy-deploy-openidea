@@ -185,6 +185,16 @@ impl SshServer {
         format!("{}:{}", self.ip, self.port)
     }
 
+    /// Whether both hosts log in to the same endpoint as the same user.
+    /// Saved / cached credentials are bound to this identity: changing the
+    /// address, port or user name must never reuse an existing secret.
+    pub fn same_identity(&self, other: &Self) -> bool {
+        let port = |s: &Self| if s.port == 0 { DEFAULT_SSH_PORT } else { s.port };
+        self.ip.trim() == other.ip.trim()
+            && self.username.trim() == other.username.trim()
+            && port(self) == port(other)
+    }
+
     /// `username@ip`
     pub fn destination(&self) -> String {
         format!("{}@{}", self.username, self.ip)
