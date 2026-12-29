@@ -69,10 +69,10 @@ easy-deploy-openidea/
 ├─ LICENSE                    MIT 许可证
 ├─ vendor/openidea-plugin/    OpenIDEA Rust SDK 副本（与 IDE 0.1.62 的 SDK 一致，离线可构建）
 └─ dist/
-   └─ plugin.wasm             构建产物（v1.5.10，清单 `wasm` 字段指向此处，1,284,608 字节）
+   └─ plugin.wasm             构建产物（v1.5.11，清单 `wasm` 字段指向此处，1,285,750 字节）
 ```
 
-发布用的签名插件包 `moyisuosheng.easy-deploy-1.5.10.oiplugin` 作为 GitHub Release 附件发布（`dist/*.oiplugin` 不入库，可随时用 `scripts/pack.py` 或 `openidea-plugin pack` 重新生成）。
+发布用的签名插件包 `moyisuosheng.easy-deploy-1.5.11.oiplugin` 作为 GitHub Release 附件发布（`dist/*.oiplugin` 不入库，可随时用 `scripts/pack.py` 或 `openidea-plugin pack` 重新生成）。
 
 ---
 
@@ -99,7 +99,7 @@ easy-deploy-openidea/
 
 **从插件包文件安装（本地 / 离线）**
 
-GitHub Release 为 v1.5.10 提供签名包 `moyisuosheng.easy-deploy-1.5.10.oiplugin`（发布者 `moyisuosheng` 的 Ed25519 签名，用于市场索引与正式分发）。OpenIDEA 从磁盘安装签名包时会校验发布者是否已登记在市场索引中；若发布者尚未在索引中会报 `refusing moyisuosheng.easy-deploy: unknown publisher "moyisuosheng"`。需要本地离线测试未签名包时，可按 3.3 节方式 A 自行生成（`moyisuosheng.easy-deploy-1.5.10-unsigned.oiplugin`，没有 `SIGNATURE.json`，安装页会显示“未签名 / unsigned”警告，确认继续即可）。
+GitHub Release 为 v1.5.11 提供签名包 `moyisuosheng.easy-deploy-1.5.11.oiplugin`（发布者 `moyisuosheng` 的 Ed25519 签名，用于市场索引与正式分发）。OpenIDEA 从磁盘安装签名包时会校验发布者是否已登记在市场索引中；若发布者尚未在索引中会报 `refusing moyisuosheng.easy-deploy: unknown publisher "moyisuosheng"`。需要本地离线测试未签名包时，可按 3.3 节方式 A 自行生成（`moyisuosheng.easy-deploy-1.5.11-unsigned.oiplugin`，没有 `SIGNATURE.json`，安装页会显示“未签名 / unsigned”警告，确认继续即可）。
 
 安装步骤：
 
@@ -115,7 +115,7 @@ GitHub Release 为 v1.5.10 提供签名包 `moyisuosheng.easy-deploy-1.5.10.oipl
 
 说明：
 
-- 当前版本 **v1.5.10**（凭据安全加固）：① 编辑主机时修改 IP / 端口 / 用户名后再点“测试连接”，不会复用原主机已保存 / 缓存的密码或私钥口令，只使用表单中新输入的凭据（密码认证未填新密码时会提示重新输入）；② 私钥口令自动填充仅用于直连主机，并强制仅公钥认证（`PreferredAuthentications=publickey`、`PasswordAuthentication=no`、`KbdInteractiveAuthentication=no`，同时用 `ProxyCommand=none` / `ProxyJump=none` 阻止 ssh_config 引入额外跳转），避免密钥被拒后 OpenSSH 回退到远端密码 / 键盘交互提示而把本机私钥口令发往服务器；经过代理链时不自动填充私钥口令（`passphrase_proxy_unavailable`），请在交互式终端手动输入或改用 ssh-agent；③ 底部任务区已完成（成功 / 失败 / 已取消）的任务标签右侧显示 × 关闭按钮：点击关闭该任务标签并从引擎（`close-job`）与面板缓存中释放该任务的日志，关闭当前任务时自动切到相邻任务标签（没有任务时切到“操作日志”）；运行中的任务不显示关闭按钮；“操作日志”标签常驻不可关闭；“清除”按钮保留为一键清除全部已完成任务。上一版 v1.5.9（终端自动登录已保存密码）：打开已保存密码 / 私钥口令的主机终端时，Windows 上通过内置 askpass（`SSH_ASKPASS` + `SSH_ASKPASS_REQUIRE=force`）自动输入凭据，无需手动输入；未保存凭据、非 Windows，或代理链中存在未保存密码的密码主机时，仍在终端中提示手动输入。上一版 v1.5.8（面板、SFTP 与部署体验）：① 禁用面板 webview 右键菜单（右击不再弹出 返回 / 刷新 / 另存为 / 打印 菜单）；② SFTP 不再自动连接远端：进入 SFTP 页 / 切换主机 / 刷新都不再发起连接，工具栏拆为「连接（连接后变断开）」与独立的「⟳ 刷新」，未连接时远端窗格提示先连接；③ SFTP 远端窗格参照 OpenIDEA“远程主机”工具窗口实现树形交互：目录前有 16px SVG 箭头（`▸/▾`），点击箭头或双击目录原地展开/折叠并懒加载子目录（缓存；折叠时同时折叠全部后代）；条目按“目录优先 + 名称”排序、按层级缩进、无权限/大小列，使用与 IDE 类似的 16px SVG 类型图标（文件夹 / 配置 / JSON / 脚本 / 文本 / 压缩包 / 代码 / Java / 图片）；工具栏有「折叠全部」，刷新会重载根目录和所有已展开目录并保留展开状态与仍存在的选中项；支持 `Shift+点击` 区间多选、`Ctrl/Cmd+点击` 切换多选、`↑/↓`、`Home/End`、`←/→`、`Enter` 键盘导航；路径栏顺序为 上级 `↑`、主目录 `~`、路径输入框、转到；本地窗格改为与远端窗格完全一致的树形样式与交互（同样的路径栏 / 工具栏 / 树行，点击箭头或双击目录原地展开/折叠并懒加载，支持 `Ctrl/Cmd`、`Shift` 多选与键盘导航；磁盘根以树行展示，双击盘符进入该磁盘根，`~` 解析为用户主目录）；远端 / 本地之间改为单一分隔条比例布局：默认 50/50 平分并填满 SFTP 区域，拖动按比例分配高度（每窗格至少 120px，随容器自适应），双击复位 50/50，支持 `↑/↓`/`Home` 键盘调整，比例持久化到 `sftpSplitRatio`；底部任务窗口顶部新增拖拽把手可手动调整高度（双击复位、`↑/↓` 键盘微调，持久化到 `consoleHeight`）；修复文件夹与文件行高不一致的问题（占位箭头曾误用 `.empty` 类命中空状态样式，现统一为 24px 行高）；任意层级的选中项都可下载 / 删除 / 重命名 / 权限；单击仅选中、双击远端文件下载；在 SFTP 中 Ctrl+点击多选文件时保留窗格滚动位置，不再每次点击都跳回顶部（v1.5.6 起恢复双击进入目录）；④ 修复 Windows OpenSSH `sftp` 远端目录显示为空的问题：其 `ls -la` 输出权限位用 `*` 掩码（`drwx******`）且名字带当前目录前缀（`./name`、`/tmp/name`），解析器现在兼容掩码与路径前缀；⑤ 编辑主机弹窗右侧新增「测试连接」，用当前表单值（含未保存修改）测试且不落盘；⑥ 部署分组可配置本机“启动前任务”（`preTasks`，每行一条命令，部署前在本机按顺序执行，失败则中止并跳过全部目标；Windows 用 PowerShell，其他系统用 `sh`）；⑦ `Finished at:` 改为按本机时区输出（面板 / 运行配置页上报时区偏移，未上报时回退 UTC）；⑧ 运行/调试配置表单跟随 IDE 界面语言（中文 / 英文，`host::locale()`）；⑨ 移除右下角“Easy Deploy”状态栏按钮（原仅用于打开面板与显示运行中数量，与右侧栏工具窗口按钮重复）；⑩ 部署页不再展示部署分组，改为只展示插件登记的 Easy Deploy 运行配置（`easy-deploy-run`）：工具栏提供「＋ 新建运行配置」（在 IDE 中创建空配置、登记并打开编辑）与「运行配置…」，卡片展示名称、来源、并行/串行、条目明细，支持「在 IDE 中打开…」与「移除记录」（仅删登记记录不删 IDE 配置）；SDK 没有枚举已保存运行配置的接口，IDE 中手动新建且从未运行过的配置不会出现在列表，可在 IDE 运行一次后由运行快照自动登记（登记后通过视图消息推送到面板即时刷新）；旧版部署分组数据与 `deploy-default` / `deploy-group` 命令仍保留可用；⑪ 热更新本地工具包状态文案改为“已缓存（约 17 MB，N 个临时分片，上传时自动合并）”；⑫ 标签系统改为 GitHub Labels 风格：① 主机支持多标签（配置字段 `tags` 数组替代原 `tag`），主机卡片、部署 / 运行配置卡片、任务目标行、导入预览与运行配置表单都显示该主机的全部彩色标签；主机卡片第一行固定为“地址（过长省略）+ 代理徽章 + 右侧认证徽章（密码 / 密钥）”，标签独占第二行整行宽度（放不下折叠为 +N），认证徽章位置与卡片高度不再随标签长短漂移；② 主机编辑弹窗使用「单行标签栏 + 全量选择面板」：已选标签以单行彩色 chip 展示（带移除按钮，超长名称省略，放不下的折叠为 +N 并始终给输入框留位置），字段高度固定为一行；点击输入框或 +N 展开限高可滚动面板，列出全部真实标签（彩色圆点 + 勾选 + 完整名称换行展示），不提供“无标签”选项，全部取消即回到无标签；支持输入筛选与回车创建新标签，支持 ↑/↓/Enter/Escape/Backspace 与点击外部关闭；新主机默认无标签，标签库为空时面板显示创建提示；悬停已选 chip 用气泡换行展示全部已选标签；③ 标签颜色保存在 `tagColors`（标签 → `#rrggbb`），“管理标签”每个标签带取色器、新增标签提供 12 色预设调色板与自定义取色器，颜色随导出 / 导入保留；④ “管理标签”支持内联重命名（✎，Enter 保存 / Esc 取消；改为已存在标签名会被拒绝并提示），删除标签会把它从所有主机上移除；⑤ 没有标签的主机显示灰色“无标签”，界面语言为中文时显示“无标签”、其他语言显示“Untagged”（主机卡片、筛选、编辑下拉、管理标签行、部署卡片、任务行、导入预览、SFTP 远端窗格标题栏与运行配置表单均同步），主机筛选改为自定义标签筛选下拉（固定 156px 宽触发按钮：彩色圆点 + 当前标签名省略 + 数量 + ▾；点击展开限宽 300px、限高 260px 的可滚动面板，完整标签名换行显示、选中打勾，含“全部标签 (N)”与“无标签 (N)”行，支持 ↑/↓/Enter/Esc 与点击外部关闭；不再用原生 select，超长标签不会撑宽工具栏或触发横向滚动）；⑥ 不再有内置 `Default` 标签：出厂状态与“清理全部配置”后标签库为空，旧配置不做迁移；⑦ SFTP 页的主机选择框与“连接 / 断开”按钮移入远端窗格顶部的主机栏（去掉顶部工具栏及“主机”文字），标签展示区位于主机下拉框与连接按钮之间；主机下拉框与标签区默认按 85/15 固定百分比分配（主机选择框 85%、标签区 15%，每侧拖动下限 90px），可拖动两者之间的竖向分隔条调整（双击恢复默认 85/15，聚焦后 ←/→ 微调，Home 复位，连接 / 断开按钮宽度固定、不参与分配，比例保存为 `sftpHostRatio`），主机下拉选项不再重复标签文字；标签按可用宽度动态折叠，不设最高展示数量（放得下的全部显示，放不下的折叠为 +N 徽标，正常间距不叠层遮挡），悬停气泡换行展示该主机全部彩色标签；主机卡片、部署 / 运行配置卡片、任务行、导入预览、SFTP 主机栏、管理标签与运行配置表单中的标签一律单行显示，超长名称以省略号截断以保持行高固定（仅悬停气泡与主机编辑选择面板换行展示完整文本）。此前版本的关键变化保持不变：v1.5.4 修复进度条不显示的根因（日志行 `ln progress` 与任务列表 `.progress` CSS class 冲突，样式限定到 `.target-row .progress`，进度条用纯 ASCII `#`/`-`）；v1.5.2 关闭 SSH / SFTP / SCP 本地命令（选项）注入漏洞（主机身份校验 + `--` 选项终止符 + scp 相对路径 `./` 前缀）；v1.5.1 移除主工具栏“部署默认分组”；v1.5.0 把 `useUploadPath` 移回上传配置并拆分为前置 / 后置两个独立开关（`preUseUploadPath` / `postUseUploadPath`，兼容旧字段并迁移），去掉主工具栏重复的“打开面板”图标。建议在 **审核权限** 中确认 `process:powershell` 已勾选（启动前任务与运行配置等待脚本、Windows 目录访问、DPAPI 凭据需要；SSH/SFTP/SCP 需要 `process:ssh` / `process:sftp` / `process:scp`）。
+- 当前版本 **v1.5.11**（混合认证代理链密码隔离）：代理链同时包含密码认证主机与私钥认证主机时，不再自动填充共享密码（askpass 与 sshpass 两条路径都禁用）：`-J` 的跳板连接与目标共用同一个 askpass 辅助脚本 / sshpass 伪终端，跳板机的密码可能被另一跳（例如被拒后回退到密码认证的私钥主机）的密码提示接收，反之亦然；非交互任务直接报 `password_proxy_unavailable`（提示在交互式终端手动输入，或让链上各跳使用同一种认证方式），交互式终端仍正常打开但由用户手动输入全部凭据。交互式终端中只要链上还有未缓存密码的密码主机，也不再使用 sshpass（或 askpass）做部分注入。直连主机、全部密码认证且使用同一密码的代理链、全部私钥的代理链行为不变。上一版 v1.5.10（凭据安全加固 + 任务标签关闭）：① 编辑主机时修改 IP / 端口 / 用户名后再点“测试连接”，不会复用原主机已保存 / 缓存的密码或私钥口令，只使用表单中新输入的凭据（密码认证未填新密码时会提示重新输入）；② 私钥口令自动填充仅用于直连主机，并强制仅公钥认证（`PreferredAuthentications=publickey`、`PasswordAuthentication=no`、`KbdInteractiveAuthentication=no`，同时用 `ProxyCommand=none` / `ProxyJump=none` 阻止 ssh_config 引入额外跳转），避免密钥被拒后 OpenSSH 回退到远端密码 / 键盘交互提示而把本机私钥口令发往服务器；经过代理链时不自动填充私钥口令（`passphrase_proxy_unavailable`），请在交互式终端手动输入或改用 ssh-agent；③ 底部任务区已完成（成功 / 失败 / 已取消）的任务标签右侧显示 × 关闭按钮：点击关闭该任务标签并从引擎（`close-job`）与面板缓存中释放该任务的日志，关闭当前任务时自动切到相邻任务标签（没有任务时切到“操作日志”）；运行中的任务不显示关闭按钮；“操作日志”标签常驻不可关闭；“清除”按钮保留为一键清除全部已完成任务。上一版 v1.5.9（终端自动登录已保存密码）：打开已保存密码 / 私钥口令的主机终端时，Windows 上通过内置 askpass（`SSH_ASKPASS` + `SSH_ASKPASS_REQUIRE=force`）自动输入凭据，无需手动输入；未保存凭据、非 Windows，或代理链中存在未保存密码的密码主机时，仍在终端中提示手动输入。上一版 v1.5.8（面板、SFTP 与部署体验）：① 禁用面板 webview 右键菜单（右击不再弹出 返回 / 刷新 / 另存为 / 打印 菜单）；② SFTP 不再自动连接远端：进入 SFTP 页 / 切换主机 / 刷新都不再发起连接，工具栏拆为「连接（连接后变断开）」与独立的「⟳ 刷新」，未连接时远端窗格提示先连接；③ SFTP 远端窗格参照 OpenIDEA“远程主机”工具窗口实现树形交互：目录前有 16px SVG 箭头（`▸/▾`），点击箭头或双击目录原地展开/折叠并懒加载子目录（缓存；折叠时同时折叠全部后代）；条目按“目录优先 + 名称”排序、按层级缩进、无权限/大小列，使用与 IDE 类似的 16px SVG 类型图标（文件夹 / 配置 / JSON / 脚本 / 文本 / 压缩包 / 代码 / Java / 图片）；工具栏有「折叠全部」，刷新会重载根目录和所有已展开目录并保留展开状态与仍存在的选中项；支持 `Shift+点击` 区间多选、`Ctrl/Cmd+点击` 切换多选、`↑/↓`、`Home/End`、`←/→`、`Enter` 键盘导航；路径栏顺序为 上级 `↑`、主目录 `~`、路径输入框、转到；本地窗格改为与远端窗格完全一致的树形样式与交互（同样的路径栏 / 工具栏 / 树行，点击箭头或双击目录原地展开/折叠并懒加载，支持 `Ctrl/Cmd`、`Shift` 多选与键盘导航；磁盘根以树行展示，双击盘符进入该磁盘根，`~` 解析为用户主目录）；远端 / 本地之间改为单一分隔条比例布局：默认 50/50 平分并填满 SFTP 区域，拖动按比例分配高度（每窗格至少 120px，随容器自适应），双击复位 50/50，支持 `↑/↓`/`Home` 键盘调整，比例持久化到 `sftpSplitRatio`；底部任务窗口顶部新增拖拽把手可手动调整高度（双击复位、`↑/↓` 键盘微调，持久化到 `consoleHeight`）；修复文件夹与文件行高不一致的问题（占位箭头曾误用 `.empty` 类命中空状态样式，现统一为 24px 行高）；任意层级的选中项都可下载 / 删除 / 重命名 / 权限；单击仅选中、双击远端文件下载；在 SFTP 中 Ctrl+点击多选文件时保留窗格滚动位置，不再每次点击都跳回顶部（v1.5.6 起恢复双击进入目录）；④ 修复 Windows OpenSSH `sftp` 远端目录显示为空的问题：其 `ls -la` 输出权限位用 `*` 掩码（`drwx******`）且名字带当前目录前缀（`./name`、`/tmp/name`），解析器现在兼容掩码与路径前缀；⑤ 编辑主机弹窗右侧新增「测试连接」，用当前表单值（含未保存修改）测试且不落盘；⑥ 部署分组可配置本机“启动前任务”（`preTasks`，每行一条命令，部署前在本机按顺序执行，失败则中止并跳过全部目标；Windows 用 PowerShell，其他系统用 `sh`）；⑦ `Finished at:` 改为按本机时区输出（面板 / 运行配置页上报时区偏移，未上报时回退 UTC）；⑧ 运行/调试配置表单跟随 IDE 界面语言（中文 / 英文，`host::locale()`）；⑨ 移除右下角“Easy Deploy”状态栏按钮（原仅用于打开面板与显示运行中数量，与右侧栏工具窗口按钮重复）；⑩ 部署页不再展示部署分组，改为只展示插件登记的 Easy Deploy 运行配置（`easy-deploy-run`）：工具栏提供「＋ 新建运行配置」（在 IDE 中创建空配置、登记并打开编辑）与「运行配置…」，卡片展示名称、来源、并行/串行、条目明细，支持「在 IDE 中打开…」与「移除记录」（仅删登记记录不删 IDE 配置）；SDK 没有枚举已保存运行配置的接口，IDE 中手动新建且从未运行过的配置不会出现在列表，可在 IDE 运行一次后由运行快照自动登记（登记后通过视图消息推送到面板即时刷新）；旧版部署分组数据与 `deploy-default` / `deploy-group` 命令仍保留可用；⑪ 热更新本地工具包状态文案改为“已缓存（约 17 MB，N 个临时分片，上传时自动合并）”；⑫ 标签系统改为 GitHub Labels 风格：① 主机支持多标签（配置字段 `tags` 数组替代原 `tag`），主机卡片、部署 / 运行配置卡片、任务目标行、导入预览与运行配置表单都显示该主机的全部彩色标签；主机卡片第一行固定为“地址（过长省略）+ 代理徽章 + 右侧认证徽章（密码 / 密钥）”，标签独占第二行整行宽度（放不下折叠为 +N），认证徽章位置与卡片高度不再随标签长短漂移；② 主机编辑弹窗使用「单行标签栏 + 全量选择面板」：已选标签以单行彩色 chip 展示（带移除按钮，超长名称省略，放不下的折叠为 +N 并始终给输入框留位置），字段高度固定为一行；点击输入框或 +N 展开限高可滚动面板，列出全部真实标签（彩色圆点 + 勾选 + 完整名称换行展示），不提供“无标签”选项，全部取消即回到无标签；支持输入筛选与回车创建新标签，支持 ↑/↓/Enter/Escape/Backspace 与点击外部关闭；新主机默认无标签，标签库为空时面板显示创建提示；悬停已选 chip 用气泡换行展示全部已选标签；③ 标签颜色保存在 `tagColors`（标签 → `#rrggbb`），“管理标签”每个标签带取色器、新增标签提供 12 色预设调色板与自定义取色器，颜色随导出 / 导入保留；④ “管理标签”支持内联重命名（✎，Enter 保存 / Esc 取消；改为已存在标签名会被拒绝并提示），删除标签会把它从所有主机上移除；⑤ 没有标签的主机显示灰色“无标签”，界面语言为中文时显示“无标签”、其他语言显示“Untagged”（主机卡片、筛选、编辑下拉、管理标签行、部署卡片、任务行、导入预览、SFTP 远端窗格标题栏与运行配置表单均同步），主机筛选改为自定义标签筛选下拉（固定 156px 宽触发按钮：彩色圆点 + 当前标签名省略 + 数量 + ▾；点击展开限宽 300px、限高 260px 的可滚动面板，完整标签名换行显示、选中打勾，含“全部标签 (N)”与“无标签 (N)”行，支持 ↑/↓/Enter/Esc 与点击外部关闭；不再用原生 select，超长标签不会撑宽工具栏或触发横向滚动）；⑥ 不再有内置 `Default` 标签：出厂状态与“清理全部配置”后标签库为空，旧配置不做迁移；⑦ SFTP 页的主机选择框与“连接 / 断开”按钮移入远端窗格顶部的主机栏（去掉顶部工具栏及“主机”文字），标签展示区位于主机下拉框与连接按钮之间；主机下拉框与标签区默认按 85/15 固定百分比分配（主机选择框 85%、标签区 15%，每侧拖动下限 90px），可拖动两者之间的竖向分隔条调整（双击恢复默认 85/15，聚焦后 ←/→ 微调，Home 复位，连接 / 断开按钮宽度固定、不参与分配，比例保存为 `sftpHostRatio`），主机下拉选项不再重复标签文字；标签按可用宽度动态折叠，不设最高展示数量（放得下的全部显示，放不下的折叠为 +N 徽标，正常间距不叠层遮挡），悬停气泡换行展示该主机全部彩色标签；主机卡片、部署 / 运行配置卡片、任务行、导入预览、SFTP 主机栏、管理标签与运行配置表单中的标签一律单行显示，超长名称以省略号截断以保持行高固定（仅悬停气泡与主机编辑选择面板换行展示完整文本）。此前版本的关键变化保持不变：v1.5.4 修复进度条不显示的根因（日志行 `ln progress` 与任务列表 `.progress` CSS class 冲突，样式限定到 `.target-row .progress`，进度条用纯 ASCII `#`/`-`）；v1.5.2 关闭 SSH / SFTP / SCP 本地命令（选项）注入漏洞（主机身份校验 + `--` 选项终止符 + scp 相对路径 `./` 前缀）；v1.5.1 移除主工具栏“部署默认分组”；v1.5.0 把 `useUploadPath` 移回上传配置并拆分为前置 / 后置两个独立开关（`preUseUploadPath` / `postUseUploadPath`，兼容旧字段并迁移），去掉主工具栏重复的“打开面板”图标。建议在 **审核权限** 中确认 `process:powershell` 已勾选（启动前任务与运行配置等待脚本、Windows 目录访问、DPAPI 凭据需要；SSH/SFTP/SCP 需要 `process:ssh` / `process:sftp` / `process:scp`）。
 - **插件 id 说明**：插件市场要求插件 id 以发布者前缀开头，因此 id 为 `moyisuosheng.easy-deploy`。早期本地开发时使用过无前缀 id `easy-deploy` 的未签名包；两者是不同插件，存储、授权互不影响（不会自动迁移旧配置），如仍装有旧开发包建议先卸载再安装本包。
 - 官方签名包由 `openidea-plugin pack --key … --publisher moyisuosheng` 生成并写入 `SIGNATURE.json`（Ed25519，签名内容为插件 id、版本与文件摘要），并通过 `openidea-plugin check` 校验；这与 OpenIDEA 0.1.62 的打包规则（`crates/ide-extension/src/package.rs`）一致。插件 SDK（`vendor/openidea-plugin`）与 IDE 0.1.62 源码中的 `sdk/rust/openidea-plugin` 一致（API 1.25.0）。
 
@@ -127,10 +127,10 @@ GitHub Release 为 v1.5.10 提供签名包 `moyisuosheng.easy-deploy-1.5.10.oipl
 rustup target add wasm32-wasip2
 cargo build --release --target wasm32-wasip2
 cp target/wasm32-wasip2/release/easy_deploy_openidea.wasm dist/plugin.wasm
-python scripts/pack.py --out dist/moyisuosheng.easy-deploy-1.5.10-unsigned.oiplugin
+python scripts/pack.py --out dist/moyisuosheng.easy-deploy-1.5.11-unsigned.oiplugin
 ```
 
-产出未签名的 `dist/moyisuosheng.easy-deploy-1.5.10-unsigned.oiplugin`（不指定 `--out` 时默认文件名不带 `-unsigned`，会与签名包同名，注意不要覆盖正式签名包）。`scripts/pack.py` 会读取 `plugin.toml`，自动收集 `wasm`、`settings.schema.json`、`icons/`、`web/` 整个目录（含视图与 `runConfigTypes` 的页面及其同目录脚本 / 样式）、`locales/*.json`、`README.md`、`LICENSE`，按路径排序写成 Deflate zip（`--out` 可指定其他输出文件）。每次改了代码或静态文件，重新执行上面四步，再在 IDE 里用“从插件包文件安装…”选择新包覆盖安装即可（同 id 同版本会替换已安装版本）。
+产出未签名的 `dist/moyisuosheng.easy-deploy-1.5.11-unsigned.oiplugin`（不指定 `--out` 时默认文件名不带 `-unsigned`，会与签名包同名，注意不要覆盖正式签名包）。`scripts/pack.py` 会读取 `plugin.toml`，自动收集 `wasm`、`settings.schema.json`、`icons/`、`web/` 整个目录（含视图与 `runConfigTypes` 的页面及其同目录脚本 / 样式）、`locales/*.json`、`README.md`、`LICENSE`，按路径排序写成 Deflate zip（`--out` 可指定其他输出文件）。每次改了代码或静态文件，重新执行上面四步，再在 IDE 里用“从插件包文件安装…”选择新包覆盖安装即可（同 id 同版本会替换已安装版本）。
 
 **方式 B：官方 `openidea-plugin` CLI（推荐）**
 
@@ -141,8 +141,8 @@ rustup target add wasm32-wasip2
 cargo install --locked --git https://github.com/l0ng-ai/openidea ide-host --bin openidea-plugin --tag v0.1.62
 
 openidea-plugin build                                         # cargo 编译 wasm + 复制到 dist/plugin.wasm + check
-openidea-plugin pack . --out dist/moyisuosheng.easy-deploy-1.5.10-unsigned.oiplugin   # 先 check，再输出未签名包
-openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.10-unsigned.oiplugin           # 可选：按安装时的方式解包校验插件包
+openidea-plugin pack . --out dist/moyisuosheng.easy-deploy-1.5.11-unsigned.oiplugin   # 先 check，再输出未签名包
+openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.11-unsigned.oiplugin           # 可选：按安装时的方式解包校验插件包
 ```
 
 - `--tag v0.1.62` 用于对齐本机 IDE 版本（不写则取 `main` 分支最新版）；若本机没有 MSVC/完整构建环境（或不在 Linux 上），用方式 A 即可。
@@ -158,8 +158,8 @@ openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.10-unsigned.oiplugin    
 openidea-plugin keygen ~/.openidea-keys/moyisuosheng.key   # 仅首次；私钥文件务必保存在仓库之外并做好备份
 openidea-plugin build
 openidea-plugin pack . --key ~/.openidea-keys/moyisuosheng.key --publisher moyisuosheng \
-  --out dist/moyisuosheng.easy-deploy-1.5.10.oiplugin
-openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.10.oiplugin
+  --out dist/moyisuosheng.easy-deploy-1.5.11.oiplugin
+openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.11.oiplugin
 ```
 
 签名要求插件 `id` 以 `<publisher>.` 开头（本仓库为 `moyisuosheng.easy-deploy`）。私钥文件（`*.key`）已在 `.gitignore` 中排除，请勿提交或泄露；一旦丢失将无法为已安装用户提供免确认的更新（需要通过注册表的 `endorsements` 轮换密钥）。发布流程见 [§8.1 插件注册表](#81-发布到-openidea-插件注册表)。
@@ -214,7 +214,7 @@ openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.10.oiplugin
   - 已保存的密文**不会**随“导出配置”导出，也不会被导入。没有 `process:powershell` 权限或非 Windows 时，该复选框不显示。
 - **私钥认证**：私钥文件路径（可点“浏览”）+ 可选口令。无口令密钥全自动；有口令时仅在直连主机（无代理链）上自动输入口令——有 `sshpass` 时用 `sshpass -P passphrase -e`，否则在 Windows 上用内置 askpass（含打开终端时）；自动填充口令时强制仅公钥认证（`PreferredAuthentications=publickey`、`PasswordAuthentication=no`、`KbdInteractiveAuthentication=no`，并禁用 ssh_config 的 `ProxyCommand` / `ProxyJump`），确保密钥被拒后不会回退到远端密码 / 键盘交互提示而把本机口令发往服务器。经过代理链时不自动填充私钥口令（跳板连接不继承 `-o` 选项且共享同一个 askpass，无法按跳隔离），请在交互式终端手动输入或改用 `ssh-agent`；其他系统也需在终端手动输入口令。
 - 主机卡片支持：上传、命令、终端、SFTP、更多（编辑 / 测试连接 / 复制地址 / 删除）。双击行为由设置 `doubleClickAction` 决定（默认打开 SFTP）。
-- 一台主机同时只能有一个密码；代理链中多台密码主机需要不同密码时，自动任务会明确报错 `multiple_passwords`，请改用密钥或终端。
+- 一台主机同时只能有一个密码；纯密码代理链中多台密码主机需要使用同一密码（不同密码报 `multiple_passwords`）。**混合认证代理链**（密码主机 + 私钥主机）不会自动填充密码：`-J` 的跳板连接与目标共享同一个 askpass 辅助脚本 / sshpass 伪终端，共享密码可能被另一跳的密码提示接收（例如私钥被拒后回退到密码认证），非交互任务会明确报错 `password_proxy_unavailable`，请改用交互式终端手动输入，或让链上各跳使用同一种认证方式；交互式终端中只要有密码主机未缓存密码，也不会做部分注入，全部由用户手动输入。
 
 ### 4.2 命令（Commands）
 
@@ -467,20 +467,21 @@ OpenIDEA 的 SDK（`run.wit`，API 1.25）只提供 `upsert-configuration` / `op
 
 | 检查 | 结果 |
 | --- | --- |
-| `cargo test --lib`（mock 宿主） | **102 passed, 0 failed**，无编译警告。覆盖：模型校验与导入导出、ID 重映射、加密往返与密钥派生、排除后缀、整名正则、SSH/SCP/SFTP 参数与代理链/认证错误码、askpass 环境变量（含交互式终端自动输入、缺密码代理链不注入、私钥口令仅直连并强制仅公钥认证、代理链禁用口令自动填充）、任务关闭（关闭已完成任务移除记录、拒绝关闭运行中任务）与 SFTP 不再带 `-b`、SFTP 批处理与 `ls` 解析、**远端大小探针行解析（POSIX 与 Windows 掩码 `-rw-******` 格式）**、SFTP 提示噪音过滤、路径工具、设置钳制（含 SFTP 主机栏比例在 85/15 与 90px 下限下的 0.05..=0.95 钳制）、任务辅助函数（mkdir 链、行切分、SCP 分片与元数据分片、进度状态）、**上传进度条格式化 / 大文件拆分 / 小文件分批 / 未知大小回退 / 任务百分比随字节进度推进**、类路径识别、热更新状态、路径历史去重裁剪、DPAPI 存储结构与编码、本地目录回退脚本与 JSON 解析（`localfs`）、运行配置条目解析（JSON 与旧版 `active@sshId@profileId`）、等待脚本常量、**上传配置前置 / 后置 `useUploadPath` 开关独立性与旧版回退（含导入旧 JSON 的 null 容忍）**、**主机身份校验（save_server / import 拒绝前导 `-`、空白、控制字符、逗号、`@` 的 username/ip，IPv6 与域名连字符仍放行）、SSH 命令构建插入 `--` 选项终止符与 scp 相对本地路径 `./` 前缀、非法主机身份返回 `invalid_host_identity`、测试连接在身份变更后不复用旧凭据**、dist 组件校验 |
+| `cargo test --lib`（mock 宿主） | **104 passed, 0 failed**，无编译警告。覆盖：模型校验与导入导出、ID 重映射、加密往返与密钥派生、排除后缀、整名正则、SSH/SCP/SFTP 参数与代理链/认证错误码、askpass 环境变量（含交互式终端自动输入、缺密码代理链不注入、私钥口令仅直连并强制仅公钥认证、代理链禁用口令自动填充、混合认证代理链禁用密码自动填充（密码/私钥两种顺序，askpass 与 sshpass 均不注入，交互式终端不注入）与交互式不完整密码链不注入 sshpass）、任务关闭（关闭已完成任务移除记录、拒绝关闭运行中任务）与 SFTP 不再带 `-b`、SFTP 批处理与 `ls` 解析、**远端大小探针行解析（POSIX 与 Windows 掩码 `-rw-******` 格式）**、SFTP 提示噪音过滤、路径工具、设置钳制（含 SFTP 主机栏比例在 85/15 与 90px 下限下的 0.05..=0.95 钳制）、任务辅助函数（mkdir 链、行切分、SCP 分片与元数据分片、进度状态）、**上传进度条格式化 / 大文件拆分 / 小文件分批 / 未知大小回退 / 任务百分比随字节进度推进**、类路径识别、热更新状态、路径历史去重裁剪、DPAPI 存储结构与编码、本地目录回退脚本与 JSON 解析（`localfs`）、运行配置条目解析（JSON 与旧版 `active@sshId@profileId`）、等待脚本常量、**上传配置前置 / 后置 `useUploadPath` 开关独立性与旧版回退（含导入旧 JSON 的 null 容忍）**、**主机身份校验（save_server / import 拒绝前导 `-`、空白、控制字符、逗号、`@` 的 username/ip，IPv6 与域名连字符仍放行）、SSH 命令构建插入 `--` 选项终止符与 scp 相对本地路径 `./` 前缀、非法主机身份返回 `invalid_host_identity`、测试连接在身份变更后不复用旧凭据**、dist 组件校验 |
 | `node --check web/app.js`、`node --check web/runconfig.js` | 通过 |
 | 上传配置弹窗交互（无头 Chrome 自动测试 `target/panel_test.html`，模拟面板 RPC） | 通过 12 项：旧版上传配置卡片同时显示“前置：上传目录 / 后置：上传目录”徽标、编辑弹窗按旧值预填两个开关并显示旧版提示、取消前置后保存得到 `preUseUploadPath=false / postUseUploadPath=true / useUploadPath=false`、保存后卡片仅保留“后置”徽标、切换前置命令后开关可用并可重新勾选、新建配置未选命令时开关禁用、选择后置命令后可单独勾选并保存正确载荷 |
 | 运行配置表单交互（无头 Chrome 自动测试 `target/runconfig_test.html`，模拟 `openidea.runConfig` 与插件 RPC） | 通过 28 项（中英文各 28）：初始行渲染与 Server/Profile/Local/Remote/Command 列展示、并行开关回填、`setHeight`/`setErrors` 调用、打开 Select Upload Profile、左右两栏切换主机 / 选择上传配置、确定后追加行并写回 `params.deployProfiles`、Active 复选框写回、并行开关写回 0（`parallelExec` 为 `0`）、Server 列标签按宽度动态折叠为 +N 并与 `rc-tag-tip` 悬停气泡展示全部标签（不设最高数量）、重复项提示、Esc 关闭、行尾 ✕ 删除、选中后 `－` 删除、空表状态 |
 | 任务标签关闭交互（无头 Chrome 自动测试 `target/v172_jobtest.html`，模拟任务 RPC 与视图消息） | 通过 9 项：已完成任务标签显示 × 关闭按钮（运行中与“操作日志”无关闭按钮）、关闭按钮 18×18 位于单行标签内且标签高度 ≤26px、运行中任务不可关闭、收到 `job-done` 后关闭按钮出现、关闭当前任务调用 `close-job` 并移除标签、关闭当前标签切到相邻任务、关闭后台已完成标签保持当前选中、点击“清除”移除全部已完成任务并切回“操作日志” |
-| `cargo build --release --target wasm32-wasip2` | 成功，v1.5.10 产物复制为 `dist/plugin.wasm`（1,284,608 字节） |
+| `cargo build --release --target wasm32-wasip2` | 成功，v1.5.11 产物复制为 `dist/plugin.wasm`（1,285,750 字节） |
 | 组件校验（`wasmparser 0.262` 作为 dev-dependency） | `dist/plugin.wasm` 通过 `Validator` 校验；组件导出包含世界函数 `activate` / `deactivate` / `run` / `render` / `handle`，以及接口 `openidea:plugin/lifecycle@1.25.0`、`commands@1.25.0`、`event-handler@1.25.0`、`view-provider@1.25.0` |
-| `openidea-plugin check .` 与 `openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.10.oiplugin`（官方 CLI 0.1.62，Linux x64 运行于 Debian 12 容器） | 通过（`ok`）：清单结构、15 个命令、14 个菜单、1 个运行配置类型、1 个视图、设置 schema、组件导出与全部能力均校验通过 |
-| `openidea-plugin pack . --key … --publisher moyisuosheng` | 生成 `dist/moyisuosheng.easy-deploy-1.5.10.oiplugin`（15 个条目：清单与引用的 14 个文件 + `SIGNATURE.json`；Ed25519 签名发布者 `moyisuosheng`，公钥 `1pWtPtszPL8iUobj1I5A8RwQfLzZ+9MtzcbIRTqUjws=`）；`zipfile.testzip()` 通过，`plugin.toml` 位于包根目录，所有路径均为安全的相对路径，清单引用的文件全部在包内 |
-| `python scripts/pack.py --out dist/moyisuosheng.easy-deploy-1.5.10-unsigned.oiplugin`（以及 `openidea-plugin pack` 不带密钥） | 生成未签名的 `dist/moyisuosheng.easy-deploy-1.5.10-unsigned.oiplugin`（14 个条目，无 `SIGNATURE.json`）；`openidea-plugin check` 通过（unsigned）；本轮不发布未签名包，仅用于本地离线测试（官方 Release 只附签名包） |
+| `openidea-plugin check .` 与 `openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.11.oiplugin`（官方 CLI 0.1.62，Linux x64 运行于 Debian 12 容器） | 通过（`ok`）：清单结构、15 个命令、14 个菜单、1 个运行配置类型、1 个视图、设置 schema、组件导出与全部能力均校验通过 |
+| `openidea-plugin pack . --key … --publisher moyisuosheng` | 生成 `dist/moyisuosheng.easy-deploy-1.5.11.oiplugin`（15 个条目：清单与引用的 14 个文件 + `SIGNATURE.json`；Ed25519 签名发布者 `moyisuosheng`，公钥 `1pWtPtszPL8iUobj1I5A8RwQfLzZ+9MtzcbIRTqUjws=`）；`zipfile.testzip()` 通过，`plugin.toml` 位于包根目录，所有路径均为安全的相对路径，清单引用的文件全部在包内 |
+| `python scripts/pack.py --out dist/moyisuosheng.easy-deploy-1.5.11-unsigned.oiplugin`（以及 `openidea-plugin pack` 不带密钥） | 生成未签名的 `dist/moyisuosheng.easy-deploy-1.5.11-unsigned.oiplugin`（14 个条目，无 `SIGNATURE.json`）；`openidea-plugin check` 通过（unsigned）；本轮不发布未签名包，仅用于本地离线测试（官方 Release 只附签名包） |
 | 清单与资源静态检查（Python） | `plugin.toml` 可解析；清单引用的 `wasm`、图标、schema、视图与运行配置表单页面均存在；菜单命令与 `runConfigTypes.prepareCommand` 引用的命令 ID 均已注册；12 项能力均有 `reasons` 且无多余说明；14 个设置键全部在 `src/store.rs` 中被读取；`web/index.html` / `runconfig.html` / `style.css` 无外部 URL；`[[contributes.runConfigTypes]]` 字段按 IDE 0.1.62 `ui_points.rs` 的 `RunConfigTypeDecl` 核对 |
 | 真实 WSL 目标：SSH 密码认证 + askpass | 通过。Windows OpenSSH 9.5p2 连接 `<wsl-ip>:22`（`docker-desktop` 发行版，账号 `<user>`）：`whoami` → `<user>`，`/tmp/ceshi` 存在；用与插件一致格式的 `easydeploy-askpass.cmd`（`SSH_ASKPASS_REQUIRE=force`、不设置 `DISPLAY`、密码只在环境变量）连接成功，`EXIT=0` |
 | 终端 askpass 自动登录（Windows OpenSSH 9.5p2 + Debian 12 sshd 容器） | 通过：注入与插件一致的 `easydeploy-askpass.cmd`（`SSH_ASKPASS_REQUIRE=force`）后，非 pty 与 mintty 伪终端（本地 `test -t 0` 为 tty）均自动登录成功；不设 `SSH_ASKPASS_REQUIRE` 时同一 pty 下停在密码提示（timeout 退出 124）；未保存密码时终端照常手输 |
 | 私钥口令回退限制（Windows OpenSSH 9.5p2 + Debian 12 sshd 容器，加密测试私钥 + 记录提示的 askpass 脚本） | 通过：正确口令下受限参数可正常公钥登录；错误口令下 askpass 只收到 `Enter passphrase for key ...` 提示（3 次），从未出现 `Password:` / `password:` 等远端密码或键盘交互提示；对照旧参数（无 `PreferredAuthentications=publickey` 等）在密钥失败后出现 `(test@127.0.0.1) Password:` 与 `test@127.0.0.1's password:` 提示并收到同一 dummy 口令，证明补齐限制可阻断回退泄漏 |
+| 混合认证代理链密码隔离（Rust 单测，mock） | 通过：跳板机密码（已缓存）+ 目标无口令私钥、以及跳板机无口令私钥 + 目标密码（已缓存）两种顺序下，`ssh_args::build` 对 Exec / Sftp / Scp 在 askpass 与 sshpass 两种路径均返回 `password_proxy_unavailable`，不生成带 `SSH_ASKPASS` / `EASYDEPLOY_ASKPASS_SECRET` / `SSHPASS` 的命令；测试连接入口（`adhoc_test_secrets` + `build`，表单目标 id=0）同样拒绝；交互式终端仍可打开且不注入 askpass / sshpass；纯密码同密码代理链仍正常自动填充，而纯密码但有一跳未缓存密码的交互式终端不注入 sshpass |
 | 真实 WSL 目标：SFTP stdin 上传 / 下载 | 通过。1 MiB 随机测试文件经 `sftp` 标准输入命令上传到 `/tmp/ceshi/easydeploy-upload-test.bin`（`EXIT=0`），远端 `wc -c` = 1048576、`sha256sum` = 本地 `e9459aeb…597f`；`sftp get` 下载回本地逐字节一致；用 v1.1.0 同款 askpass 脚本再次走 stdin 上传 `askpass-sftp-test.bin` 同样哈希一致（临时文件已清理） |
 | 真实 WSL 目标：SCP 上传（补充） | 通过。`scp -P 22` 上传同一文件成功（`EXIT=0`），远端 SHA-256 一致，临时 SCP 副本已删；最终 `/tmp/ceshi` 仅保留 `easydeploy-upload-test.bin` |
 | 真实 WSL 目标：上传进度探针（v1.4.0） | 通过。上传 24 MiB 文件期间用与插件相同的 `sftp` 参数 + askpass 运行一次性 `ls -l /tmp/ceshi/progress-test.bin` 探针：本地回环每次约 0.25–0.5 s；返回 `-rw-******    ? user     user      25165824 …`，`parse_remote_size_line` 解析出 25,165,824；对不存在的文件探针约 0.5 s 返回 `sftp>` 提示且退出码 0（按“无样本”处理，不算连接失败） |
@@ -494,7 +495,7 @@ OpenIDEA 的 SDK（`run.wit`，API 1.25）只提供 `upsert-configuration` / `op
 - 本机装有 OpenIDEA 0.1.62（数据目录 `%APPDATA%\ai.l0ng.openidea`）；v1.1.0 已通过 GUI 实际安装并运行了上传任务（见上表），后续版本（包括 id 改为 `moyisuosheng.easy-deploy` 的 v1.4.0 / v1.5.2 / v1.5.4 / v1.5.5 / v1.5.6 / v1.5.7 签名包）尚未重新安装验证。`plugin.toml` 的字段、能力、设置 schema、菜单命令引用、`runConfigTypes` 声明是参照 IDE 0.1.62 源码规则（`ui_points.rs`、`manifest.rs`、`runConfigForm.tsx` 等）逐项核对的；运行配置与上传配置弹窗的表单逻辑用无头 Chrome 模拟桥接做了交互测试，但 `openidea.runConfig` 真实宿主桥接、Before launch 与 `prepareCommand` 返回等待命令的完整链路尚未在 IDE 中实际运行。
 - WSL 验证中的 WSL 内命令由用户在 `docker-desktop` 终端执行（本工具环境禁止直接调用 `wsl.exe`）；SSH / SFTP / SCP 均由 Windows OpenSSH 客户端真实发起。`docker-desktop` 是 Docker Desktop 的内部发行版，更新 / 重置 Docker Desktop 可能清掉其中的 sshd 配置与 `/tmp/ceshi`。
 - 尚未通过 IDE 面板验证：Arthas 热更新下载（阿里云 / Maven 网络能力）、部署分组 / 命令任务在 IDE 内的流式日志与通知、导入导出文件对话框、DPAPI 实际加解密（见第 6 节第 10 条）、**v1.3.0 运行配置在 IDE 中的完整链路**（Run/Debug Configurations 对话框渲染、Before launch Maven 任务、`prepareCommand`、Run 控制台日志与退出码、`process:powershell` 等待脚本）、**v1.4.0 上传进度条在 IDE 面板中的实际日志刷新、跨网络大文件探针节奏**以及 **v1.5.0 上传配置前置 / 后置开关的实际执行链路**（包括旧配置迁移与主工具栏图标变化）。建议在 IDE 中的验证顺序：审核权限（确认 `fs.read:~` 与 `process:powershell`）→ 主机（密码 / 记住密码 / 测试连接）→ 命令执行 → 上传配置（编辑弹窗中勾选前置 / 后置“使用本次上传的远端目录作为工作目录”并保存；旧配置重新保存确认开关预填；上传一个 ≥1 MiB 文件观察 `[########------------]` 进度条，或上传 `D:\Downloads\…exe`）→ 并行分组 → **运行配置：添加 Easy Deploy 类型 → 添加部署项 → Before launch 添加 Run Maven Goal（如 `clean package`）→ Run 并检查控制台日志与退出码** → 导出 / 导入 → 热更新。
-- 插件市场上架：注册表 PR #968（1.5.2 + 1.5.4）已于 2026-12-21 合并，1.5.4 已进入市场索引；v1.5.7 的注册表 PR #1032 已于 2026-12-23 合并；v1.5.8 的注册表 PR #1061 已于 2026-12-24 合并；**v1.5.10 的注册表 PR #1232 已更新提交（替换原 1.5.9 条目，见 §8.1）**，需等待 `l0ng-ai/openidea-plugins` 维护者审核合并后才会出现在 设置 → 插件 → Available 中（在此之前本地安装请用签名包或按 §3.3 自行打包）。
+- 插件市场上架：注册表 PR #968（1.5.2 + 1.5.4）已于 2026-12-21 合并，1.5.4 已进入市场索引；v1.5.7 的注册表 PR #1032 已于 2026-12-23 合并；v1.5.8 的注册表 PR #1061 已于 2026-12-24 合并；**v1.5.10 因评审提出的混合认证代理链问题由 1.5.11 替代，注册表 PR #1232 将在 1.5.11 发布时更新为 1.5.11 条目（见 §8.1）**，需等待 `l0ng-ai/openidea-plugins` 维护者审核合并后才会出现在 设置 → 插件 → Available 中（在此之前本地安装请用签名包或按 §3.3 自行打包）。
 
 ---
 
@@ -512,7 +513,7 @@ cp target/wasm32-wasip2/release/easy_deploy_openidea.wasm dist/plugin.wasm
 node --check web/app.js
 node --check web/runconfig.js
 
-# 重新生成未签名插件包（dist/moyisuosheng.easy-deploy-1.5.10.oiplugin）
+# 重新生成未签名插件包（dist/moyisuosheng.easy-deploy-1.5.11.oiplugin）
 python scripts/pack.py
 ```
 
@@ -520,8 +521,8 @@ python scripts/pack.py
 
 ```bash
 openidea-plugin pack . --key ~/.openidea-keys/moyisuosheng.key --publisher moyisuosheng \
-  --out dist/moyisuosheng.easy-deploy-1.5.10.oiplugin
-openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.10.oiplugin
+  --out dist/moyisuosheng.easy-deploy-1.5.11.oiplugin
+openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.11.oiplugin
 ```
 
 - 调试面板：在 IDE 中打开插件面板后，Rust 侧日志通过 `host::log` 输出；任务日志与操作记录同时保存在面板内“任务”区。
@@ -535,9 +536,9 @@ openidea-plugin check dist/moyisuosheng.easy-deploy-1.5.10.oiplugin
 OpenIDEA 的默认插件市场索引来自 [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins)。上架步骤：
 
 1. 发布者密钥：`openidea-plugin keygen ~/.openidea-keys/moyisuosheng.key`（只做一次；公钥用于注册，私钥保存在仓库之外并做好备份）。
-2. 构建并签名打包（见 §3.3 方式 C），创建 GitHub Release（例如 `v1.5.10`）并上传 `moyisuosheng.easy-deploy-1.5.10.oiplugin`，记录 SHA-256：
+2. 构建并签名打包（见 §3.3 方式 C），创建 GitHub Release（例如 `v1.5.11`）并上传 `moyisuosheng.easy-deploy-1.5.11.oiplugin`，记录 SHA-256：
    ```bash
-   shasum -a 256 dist/moyisuosheng.easy-deploy-1.5.10.oiplugin
+   shasum -a 256 dist/moyisuosheng.easy-deploy-1.5.11.oiplugin
    ```
 3. 向 `l0ng-ai/openidea-plugins` 提交 PR，新增两个文件：
    - `publishers/moyisuosheng.toml`（首次发布）：发布者名称、owners（GitHub 账号）、公钥；
@@ -577,7 +578,7 @@ package = "https://github.com/moyisuosheng/easy-deploy-openidea/releases/downloa
 sha256 = "90458781ca27e0d97102668f4b92d0794e0407c9111cdf435cb0afed0fc59b41"
 ```
 
-（v1.5.8 的条目已随注册表 PR #1061 合并；v1.5.9 条目因评审指出的凭据安全问题已由 1.5.10 替代，安全修复版条目已更新到注册表 PR #1232 中；签名包 `moyisuosheng.easy-deploy-1.5.10.oiplugin` 的 SHA-256 为 `f33a8162c8d562a997a1671cb0b370c05d034c6be3d7e8b30e4ba0356980bb89`，见 §8.1。）
+（v1.5.8 的条目已随注册表 PR #1061 合并；v1.5.10 因评审指出的混合认证代理链密码隔离问题由 1.5.11 修复，1.5.11 的条目将在发布时更新到注册表 PR #1232；签名包 SHA-256 以 GitHub Release 说明与注册表条目为准，见 §8.1。）
 
 上架规则要点：源码仓库公开且使用开源许可、包由该仓库构建、README 说明每个 `process:` / `net:` / 高风险权限的用途、不包含无法由源码构建的混淆或压缩代码。
 

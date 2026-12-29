@@ -1,6 +1,6 @@
 id = "moyisuosheng.easy-deploy"
 name = "Easy Deploy"
-version = "1.5.10"
+version = "1.5.11"
 description = "One-click SSH deployment for OpenIDEA: host book with proxy chains, reusable commands, upload profiles (SFTP/SCP, regex entries, exclude suffixes, pre/post commands), parallel deploy groups, SFTP panel, encrypted import/export and Arthas hot reload — a functional counterpart of the easy-deploy IntelliJ plugin, driven by your system OpenSSH client."
 authors = ["moyisuosheng"]
 license = "MIT"
@@ -8,7 +8,19 @@ homepage = "https://github.com/moyisuosheng/easy-deploy-openidea"
 categories = ["tools"]
 icon = "icons/easy-deploy.svg"
 change-notes = """
-1.5.10 — security hardening for credentials:
+1.5.11 — proxy-chain password isolation:
++- Mixed-authentication proxy chains (password + private-key hosts) no longer
++  autofill a shared password (neither through the askpass helper nor through
++  sshpass): `-J` runs every hop under the same helper / pty, so one hop's
++  password could answer another hop's password fallback prompt and leak across
++  hosts. Non-interactive tasks now fail with `password_proxy_unavailable`
++  (use an interactive terminal or the same authentication method on every
++  hop); interactive terminals still open and ask for each credential.
++- Interactive terminals no longer use sshpass for a partial password chain:
++  when any password hop has no cached secret, every prompt is left to the user.
++  Direct hosts, all-password chains with one shared password, and all-key
++  chains behave as before.
++1.5.10 — security hardening for credentials:
 +- "Test connection" no longer reuses a saved / cached password or key passphrase
 +  after the host's address, port or user name was changed in the editor; only
 +  credentials typed in the form are used for the new endpoint.

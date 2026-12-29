@@ -144,6 +144,7 @@ pub fn auth_error(err: &AuthError, cfg: &Config) -> OpError {
         | AuthError::SshpassUnavailable { host_id, .. }
         | AuthError::EmptyKeyPath { host_id, .. }
         | AuthError::PassphraseProxyUnavailable { host_id, .. }
+        | AuthError::PasswordProxyUnavailable { host_id, .. }
         | AuthError::ProxyMissing { host_id } => Some(*host_id),
         AuthError::MultiplePasswords | AuthError::ProxyCycle | AuthError::InvalidHostIdentity { .. } => None,
     };
@@ -169,6 +170,10 @@ pub fn auth_error(err: &AuthError, cfg: &Config) -> OpError {
         AuthError::PassphraseProxyUnavailable { host, .. } => (
             "sshpass",
             format!("主机 [{host}] 使用带口令的私钥并经过代理链：为避免跳板机收到本机私钥口令，代理链下不会自动填充私钥口令。请在交互式终端中手动输入口令，或改用 ssh-agent / 无口令私钥。"),
+        ),
+        AuthError::PasswordProxyUnavailable { host, password_host, .. } => (
+            "sshpass",
+            format!("主机 [{host}] 的代理链同时包含密码认证（[{password_host}]）与私钥认证的主机：共享的密码自动输入可能被另一跳的密码提示接收（例如私钥被拒后回退到密码认证），因此混合认证的代理链不会自动填充密码。请在交互式终端中手动输入，或让链上所有主机使用同一种认证方式（全部密码且密码相同，或全部私钥 / ssh-agent）。"),
         ),
         AuthError::InvalidHostIdentity { host } => (
             "invalid_host",
@@ -2564,6 +2569,56 @@ mod tests {
         assert_eq!(jobs.close_finished(1), Ok(true));
         assert_eq!(jobs.list.iter().map(|j| j.id).collect::<Vec<_>>(), vec![2]);
         assert_eq!(jobs.close_finished(1), Ok(false));
+    }
+
+    #[test]
+    fn test_connection_mixed_auth_chain_never_exports_jump_password() {
+        // Mirrors the host editor's "Test Connection": the proxy jump has a
+        // cached password, the (unsaved) form target uses an unencrypted key.
+        // Building the command must refuse shared password autofill so the
+        // jump's password can never answer a password fallback prompt on the
+        // target.
+        let jump = SshServer {
+            id: 1,
+            ip: "10.0.0.1".into(),
+            port: 22,
+            username: "jump".into(),
+            auth_type: AUTH_PASSWORD,
+            ..Default::default()
+        };
+        let target = SshServer {
+            id: 0,
+            ip: "10.0.0.2".into(),
+            port: 22,
+            username: "ops".into(),
+            proxy: Some(1),
+            auth_type: crate::model::AUTH_PRIVATE_KEY,
+            pem_private_key: "/keys/ops".into(),
+            ..Default::default()
+        };
+        let chain = ssh_args::resolve_chain(&[jump, target.clone()], 0).unwrap();
+        assert_eq!(chain.jumps.len(), 1);
+        let mut cached = HashMap::new();
+        cached.insert(1, Secrets { password: Some("jump-secret".into()), passphrase: None });
+        let (secrets, _) = adhoc_test_secrets(&cached, &target, None, None, None);
+        // Without sshpass (Windows askpass helper) and with sshpass both must
+        // refuse rather than hand jump-secret to the chain.
+        let askpass = ssh_args::IoOptions { sshpass: false, askpass: Some(r"C:/data/easydeploy-askpass.cmd".into()), ..Default::default() };
+        for io in [askpass, ssh_args::IoOptions { sshpass: true, ..Default::default() }] {
+            let err = ssh_args::build(&chain, &Purpose::Exec("echo ok".into()), &secrets, &io).unwrap_err();
+            assert_eq!(err.code(), "password_proxy_unavailable");
+            assert_eq!(err.to_string().contains("jump-secret"), false);
+        }
+        // The interactive terminal still opens without any autofill.
+        let term = ssh_args::build(
+            &chain,
+            &Purpose::Interactive,
+            &secrets,
+            &ssh_args::IoOptions { sshpass: false, askpass: Some(r"C:/data/easydeploy-askpass.cmd".into()), ..Default::default() },
+        )
+        .unwrap();
+        assert!(!term.via_askpass && !term.via_sshpass);
+        assert!(term.env.is_empty());
     }
 
     #[test]

@@ -23,6 +23,16 @@
 //! Proxy chains (`-J`) do not forward `-o` options to jump hops and share the
 //! same helper, so passphrases are not autofilled across jump hosts at all.
 //!
+//! Passwords have a similar hazard on a proxy chain: `-J` runs the jump
+//! connections under the same `sshpass` pty / inherited askpass helper, so a
+//! password meant for one hop also answers prompts of every other hop. A
+//! password is therefore only autofilled when every host on the chain uses
+//! password authentication with that same password. A mixed chain (password
+//! plus key authentication) never autofills: a key host could decline its key
+//! and fall back to a password prompt, which would otherwise receive the
+//! other hop's password. Interactive terminals still open; the user types
+//! each hop's credentials there.
+//!
 //! `sftp` commands are read from standard input instead of `-b batchfile`:
 //! `-b` turns on BatchMode, which skips password/passphrase authentication
 //! entirely (so neither sshpass nor askpass could answer the prompt).
@@ -88,6 +98,11 @@ pub enum AuthError {
     /// The private key has a cached passphrase, but the host is reached
     /// through a proxy chain; passphrase autofill is disabled across hops.
     PassphraseProxyUnavailable { host_id: i32, host: String },
+    /// The proxy chain mixes password and key authentication. A shared
+    /// password (sshpass or askpass) could be answered to a prompt from the
+    /// other hop (e.g. a key host falling back to password authentication),
+    /// leaking it across hosts; password autofill is disabled for such chains.
+    PasswordProxyUnavailable { host_id: i32, host: String, password_host: String },
     /// A host's address or user name (target or a jump hop) would be parsed by
     /// OpenSSH as a command-line option or extra argument (option injection).
     InvalidHostIdentity { host: String },
@@ -104,6 +119,7 @@ impl AuthError {
             AuthError::MultiplePasswords => "multiple_passwords",
             AuthError::EmptyKeyPath { .. } => "empty_key_path",
             AuthError::PassphraseProxyUnavailable { .. } => "passphrase_proxy_unavailable",
+            AuthError::PasswordProxyUnavailable { .. } => "password_proxy_unavailable",
             AuthError::InvalidHostIdentity { .. } => "invalid_host_identity",
             AuthError::ProxyMissing { .. } => "proxy_missing",
             AuthError::ProxyCycle => "proxy_cycle",
@@ -131,6 +147,10 @@ impl fmt::Display for AuthError {
             AuthError::PassphraseProxyUnavailable { host, .. } => write!(
                 f,
                 "Host [{host}] uses a passphrase-protected private key through a proxy chain. The passphrase is not filled automatically across jump hosts; type it in an interactive terminal or load the key into ssh-agent."
+            ),
+            AuthError::PasswordProxyUnavailable { host, password_host, .. } => write!(
+                f,
+                "Host [{host}] is reached through a proxy chain that mixes password authentication (host [{password_host}]) with private-key authentication. The password is not filled automatically across such a chain, because a key host could fall back to a password prompt and receive it; type the credentials in an interactive terminal or use the same authentication method on every hop."
             ),
             AuthError::InvalidHostIdentity { host } => {
                 write!(f, "Host [{host}] has an invalid address or user name (it must not start with '-', or contain spaces or special characters).")
@@ -272,6 +292,11 @@ pub fn build(
     let mut passphrase_host: Option<(i32, String)> = None;
     let mut key_paths: Vec<String> = Vec::new();
     let mut first_password_host: Option<(i32, String)> = None;
+    // Authentication methods present on the chain: mixing password and key
+    // hosts means one hop's password could answer another hop's fallback
+    // password prompt, so shared password autofill is refused (see below).
+    let mut password_hops = 0usize;
+    let mut key_hops = 0usize;
     // Interactive terminal: true when a password hop has no cached secret.
     // Then every prompt is left to the user (no partial askpass injection).
     let mut interactive_missing_password = false;
@@ -285,6 +310,7 @@ pub fn build(
         }
         let sec = secrets.get(&h.id);
         if h.auth_kind() == AUTH_PASSWORD {
+            password_hops += 1;
             let pw = sec.and_then(|s| s.password.clone()).filter(|p| !p.is_empty());
             match pw {
                 // An interactive terminal lets the user type the password when none is cached.
@@ -305,6 +331,7 @@ pub fn build(
                 },
             }
         } else {
+            key_hops += 1;
             let key = h.pem_private_key.trim();
             if key.is_empty() {
                 return Err(AuthError::EmptyKeyPath { host_id: h.id, host: h.display_name() });
@@ -321,6 +348,13 @@ pub fn build(
         }
     }
 
+    // `-J` does not forward `-o` options to jump hops and every hop shares the
+    // same sshpass pty / inherited askpass helper. When the chain mixes
+    // password and key hosts, a password belonging to one hop must never be
+    // offered to another hop's prompt (a declined key can fall back to
+    // password authentication), so shared password autofill is refused.
+    let mixed_auth_chain = !chain.jumps.is_empty() && password_hops > 0 && key_hops > 0;
+
     // Decide how authentication prompts are answered.
     //  * password auth anywhere in the chain -> sshpass (SSHPASS), else askpass on Windows
     //  * only passphrase-protected keys        -> sshpass (-P passphrase), else askpass
@@ -334,7 +368,23 @@ pub fn build(
     let mut passphrase_autofilled = false;
     let interactive_askpass = interactive && !interactive_missing_password && io.askpass.is_some();
     let wrapper: Option<(Vec<String>, String)> = if let Some(pw) = &password_value {
-        if io.sshpass {
+        if mixed_auth_chain {
+            if interactive {
+                // Interactive terminal: the user types each hop's credential.
+                None
+            } else {
+                let (host_id, host) = (chain.target.id, chain.target.display_name());
+                let password_host = first_password_host
+                    .map(|(_, name)| name)
+                    .unwrap_or_else(|| host.clone());
+                return Err(AuthError::PasswordProxyUnavailable { host_id, host, password_host });
+            }
+        } else if interactive && interactive_missing_password {
+            // Interactive terminal with a password hop that has no cached
+            // secret: sharing the cached password through sshpass could send
+            // it to that hop when its password differs. Let the user type.
+            None
+        } else if io.sshpass {
             Some((vec!["-e".to_owned()], pw.clone()))
         } else if interactive {
             if interactive_askpass {
@@ -836,6 +886,116 @@ mod tests {
         assert!(term.env.is_empty());
         assert!(opt_value(&term.args, "BatchMode").is_none());
         assert!(opt_value(&term.args, "PreferredAuthentications").is_none());
+    }
+
+    #[test]
+    fn password_autofill_is_disabled_in_mixed_auth_proxy_chains() {
+        let askpass = IoOptions { sshpass: false, askpass: Some(r"C:/data/easydeploy-askpass.cmd".into()), ..Default::default() };
+
+        // Order 1: jump J (password, cached) -> target T (unencrypted key).
+        // Regression: T could decline its key and ask for a password; the
+        // shared askpass helper / sshpass pty would answer with J's password.
+        let mut s = servers();
+        s[0].auth_type = AUTH_PASSWORD;
+        s[0].pem_private_key.clear();
+        let chain = resolve_chain(&s, 2).unwrap();
+        assert_eq!(chain.jumps.len(), 1);
+        let mut secrets = HashMap::new();
+        secrets.insert(1, Secrets { password: Some("jump-secret".into()), passphrase: None });
+        for purpose in [Purpose::Exec("id".into()), Purpose::Sftp, Purpose::Interactive] {
+            if matches!(purpose, Purpose::Interactive) {
+                // The terminal still opens; the user types each hop's credential.
+                for opts in [&askpass, &io(true)] {
+                    let term = build(&chain, &purpose, &secrets, opts).unwrap();
+                    assert!(!term.via_askpass && !term.via_sshpass, "{opts:?}");
+                    assert!(term.env.is_empty(), "no secret may be exported for a mixed chain");
+                    assert!(opt_value(&term.args, "BatchMode").is_none());
+                    assert!(opt_value(&term.args, "PreferredAuthentications").is_none());
+                }
+                continue;
+            }
+            for opts in [&askpass, &io(true), &io(false)] {
+                let err = build(&chain, &purpose, &secrets, opts).unwrap_err();
+                assert_eq!(err.code(), "password_proxy_unavailable", "{purpose:?} {opts:?}");
+                assert_eq!(
+                    err,
+                    AuthError::PasswordProxyUnavailable {
+                        host_id: 2,
+                        host: "ops@10.0.0.2:2200".into(),
+                        password_host: "jump@10.0.0.1:22".into(),
+                    }
+                );
+                assert!(!err.to_string().contains("jump-secret"));
+            }
+        }
+
+        // Order 2: jump J (unencrypted key) -> target T (password, cached).
+        // T's password must not reach J if J's key is declined.
+        let mut s = servers();
+        s[2].proxy = Some(1);
+        let chain = resolve_chain(&s, 3).unwrap();
+        let mut secrets = HashMap::new();
+        secrets.insert(3, Secrets { password: Some("target-secret".into()), passphrase: None });
+        for opts in [&askpass, &io(true), &io(false)] {
+            let err = build(&chain, &Purpose::Exec("id".into()), &secrets, opts).unwrap_err();
+            assert_eq!(err.code(), "password_proxy_unavailable");
+            assert_eq!(
+                err,
+                AuthError::PasswordProxyUnavailable {
+                    host_id: 3,
+                    host: "root@10.0.0.3:22".into(),
+                    password_host: "root@10.0.0.3:22".into(),
+                }
+            );
+        }
+        for opts in [&askpass, &io(true)] {
+            let term = build(&chain, &Purpose::Interactive, &secrets, opts).unwrap();
+            assert!(!term.via_askpass && !term.via_sshpass);
+            assert!(term.env.is_empty());
+        }
+
+        // Mixed chain where the jump hop has a cached password and the key hop
+        // also carries a cached passphrase is refused the same way.
+        let mut s = servers();
+        s[0].auth_type = AUTH_PASSWORD;
+        s[0].pem_private_key.clear();
+        // chain for host #2: jump #1 (password) -> target #2 (key, "/keys/ops")
+        let chain = resolve_chain(&s, 2).unwrap();
+        let mut secrets = HashMap::new();
+        secrets.insert(1, Secrets { password: Some("jump-secret".into()), passphrase: None });
+        secrets.insert(2, Secrets { password: None, passphrase: Some("key-pass".into()) });
+        for opts in [&askpass, &io(true)] {
+            let err = build(&chain, &Purpose::Exec("id".into()), &secrets, opts).unwrap_err();
+            assert_eq!(err.code(), "password_proxy_unavailable");
+        }
+
+        // A pure password chain with one shared password still autofills.
+        let mut s = servers();
+        s[0].auth_type = AUTH_PASSWORD;
+        s[0].pem_private_key.clear();
+        s[2].proxy = Some(1);
+        let chain = resolve_chain(&s, 3).unwrap();
+        let mut secrets = HashMap::new();
+        secrets.insert(1, Secrets { password: Some("shared".into()), passphrase: None });
+        secrets.insert(3, Secrets { password: Some("shared".into()), passphrase: None });
+        let cmd = build(&chain, &Purpose::Exec("id".into()), &secrets, &askpass).unwrap();
+        assert!(cmd.via_askpass);
+        assert_eq!(cmd.env.iter().find(|(k, _)| k == ASKPASS_SECRET_ENV).map(|(_, v)| v.as_str()), Some("shared"));
+        let cmd = build(&chain, &Purpose::Exec("id".into()), &secrets, &io(true)).unwrap();
+        assert!(cmd.via_sshpass);
+        assert_eq!(cmd.env, vec![("SSHPASS".to_owned(), "shared".to_owned())]);
+        // In an interactive terminal sshpass is only used when every password
+        // hop has the same cached password; with one hop missing it must not
+        // answer that hop's prompt with the other host's cached password.
+        let mut secrets = HashMap::new();
+        secrets.insert(3, Secrets { password: Some("target-only".into()), passphrase: None });
+        let term = build(&chain, &Purpose::Interactive, &secrets, &io(true)).unwrap();
+        assert!(!term.via_sshpass && !term.via_askpass);
+        assert!(term.env.is_empty());
+        assert!(opt_value(&term.args, "BatchMode").is_none());
+        let term = build(&chain, &Purpose::Interactive, &secrets, &askpass).unwrap();
+        assert!(!term.via_sshpass && !term.via_askpass);
+        assert!(term.env.is_empty());
     }
 
     #[test]
