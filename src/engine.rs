@@ -780,6 +780,20 @@ impl Jobs {
     }
 }
 
+impl Jobs {
+    /// Removes a finished job from the list so the panel can release its log
+    /// lines. Running / pending jobs cannot be closed. Returns `Ok(true)` when
+    /// a job was removed, `Ok(false)` when it was already gone.
+    pub fn close_finished(&mut self, id: i32) -> Result<bool, &'static str> {
+        let Some(job) = self.list.iter().find(|j| j.id == id) else { return Ok(false) };
+        if !job.status.is_finished() {
+            return Err("running");
+        }
+        self.list.retain(|j| j.id != id);
+        Ok(true)
+    }
+}
+
 pub fn job_summary(job: &Job) -> Value {
     let targets: Vec<Value> = job
         .targets
@@ -2532,6 +2546,24 @@ mod tests {
             assert!(changed, "port / user change must invalidate saved secrets");
             assert!(secrets.get(&9).is_none());
         }
+    }
+
+    #[test]
+    fn closing_a_finished_job_removes_it_but_refuses_running_jobs() {
+        let mut jobs = Jobs::default();
+        let mut done = Job::new("upload", "done".into(), None, false, vec![], 1);
+        done.id = 1;
+        done.status = RunStatus::Success;
+        let mut running = Job::new("upload", "running".into(), None, false, vec![], 1);
+        running.id = 2;
+        running.status = RunStatus::Running;
+        jobs.list.push(done);
+        jobs.list.push(running);
+        assert_eq!(jobs.close_finished(2), Err("running"));
+        assert_eq!(jobs.list.len(), 2);
+        assert_eq!(jobs.close_finished(1), Ok(true));
+        assert_eq!(jobs.list.iter().map(|j| j.id).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(jobs.close_finished(1), Ok(false));
     }
 
     #[test]

@@ -2100,6 +2100,44 @@
     if (!targets.some(function (t) { return t.id === S.selectedTarget; })) S.selectedTarget = targets[0].id;
   }
 
+  // Applies an authoritative job list returned by close-job / clear-jobs.
+  // Removed jobs also lose their cached log lines; if the selected job was
+  // closed, switch to the nearest remaining task tab, or the operation log.
+  function applyJobsSnapshot(res) {
+    var list = (res && Array.isArray(res.jobs)) ? res.jobs : [];
+    var keep = new Set(list.map(function (j) { return j.id; }));
+    var oldOrder = S.jobOrder.slice();
+    var prevSelected = S.selectedJob;
+    var removed = {};
+    oldOrder.forEach(function (id) { if (!keep.has(id)) removed[id] = true; });
+    Array.from(S.jobs.keys()).forEach(function (id) { if (!keep.has(id)) removed[id] = true; });
+    Object.keys(removed).forEach(function (k) {
+      var id = parseInt(k, 10);
+      S.jobs.delete(id);
+      var prefix = k + ':';
+      Array.from(S.logs.keys()).forEach(function (key) { if (key.indexOf(prefix) === 0) S.logs.delete(key); });
+    });
+    S.jobOrder = oldOrder.filter(function (id) { return keep.has(id); });
+    list.forEach(function (j) {
+      if (S.jobOrder.indexOf(j.id) < 0) S.jobOrder.push(j.id);
+      S.jobs.set(j.id, Object.assign({}, S.jobs.get(j.id) || {}, j));
+    });
+    if (prevSelected !== null && prevSelected !== 0 && !keep.has(prevSelected)) {
+      var idx = oldOrder.indexOf(prevSelected);
+      var next = null;
+      for (var i = idx + 1; i < oldOrder.length && next === null; i++) {
+        if (keep.has(oldOrder[i])) next = oldOrder[i];
+      }
+      for (var k = idx - 1; k >= 0 && next === null; k--) {
+        if (keep.has(oldOrder[k])) next = oldOrder[k];
+      }
+      S.selectedJob = next === null ? 0 : next;
+      S.selectedTarget = null;
+      if (S.selectedJob > 0) ensureTargetSelected();
+    }
+    renderConsole();
+  }
+
   async function selectJob(id) {
     S.selectedJob = id;
     S.consoleCollapsed = false;
@@ -2177,15 +2215,24 @@
     S.jobOrder.forEach(function (id) { var j = S.jobs.get(id); if (j && j.status === 'running') running++; });
     if (toggle && running > 0) toggle.textContent = (S.consoleCollapsed ? '▸' : '▾') + ' 任务 (' + running + ' 运行中)';
 
-    // job chips
+    // job chips: each finished job gets a close button that removes the job
+    // tab and releases its cached logs.
     var chips = '';
     S.jobOrder.forEach(function (id) {
       var j = S.jobs.get(id);
       if (!j) return;
-      chips += '<button class="job-chip' + (S.selectedJob === id ? ' active' : '') + '" data-act="job-select" data-id="' + id + '" title="' + esc(j.title) + '">' +
-        '<span class="dot ' + j.status + '"></span><span class="chip-title">' + esc(j.title) + '</span></button>';
+      var finished = j.status !== 'running' && j.status !== 'pending';
+      chips += '<span class="job-chip' + (S.selectedJob === id ? ' active' : '') + '">' +
+        '<button type="button" class="job-chip-main" data-act="job-select" data-id="' + id + '" title="' + esc(j.title) + '">' +
+          '<span class="dot ' + j.status + '"></span><span class="chip-title">' + esc(j.title) + '</span>' +
+        '</button>' +
+        (finished ? '<button type="button" class="job-chip-close" data-act="job-close" data-id="' + id + '" title="关闭任务并释放日志" aria-label="关闭任务：' + esc(j.title) + '">×</button>' : '') +
+        '</span>';
     });
-    chips += '<button class="job-chip' + (S.selectedJob === 0 ? ' active' : '') + '" data-act="job-select" data-id="0" title="面板操作日志（上传 / 下载 / 删除 / 终端等面板操作记录）"><span class="dot"></span><span class="chip-title">操作日志</span></button>';
+    chips += '<span class="job-chip' + (S.selectedJob === 0 ? ' active' : '') + '">' +
+      '<button type="button" class="job-chip-main" data-act="job-select" data-id="0" title="面板操作日志（上传 / 下载 / 删除 / 终端等面板操作记录）">' +
+        '<span class="dot"></span><span class="chip-title">操作日志</span>' +
+      '</button></span>';
     var chipsEl = $('#job-chips');
     if (chipsEl) chipsEl.innerHTML = chips;
 
@@ -3770,15 +3817,18 @@
       var text = lines.map(function (l) { return l.text; }).join('\n');
       try { await rpc('copy-text', { text: text }); toast('已复制 ' + lines.length + ' 行日志', 'success'); } catch (e) { showError(e); }
     },
+    'job-close': async function (el) {
+      var id = parseInt(el.getAttribute('data-id'), 10);
+      if (!id) return;
+      try {
+        var res = await rpc('close-job', { jobId: id });
+        applyJobsSnapshot(res);
+      } catch (e) { showError(e); }
+    },
     'clear-jobs': async function () {
       try {
         var res = await rpc('clear-jobs', {});
-        var keep = new Set(res.jobs.map(function (j) { return j.id; }));
-        S.jobOrder = S.jobOrder.filter(function (id) { return keep.has(id); });
-        res.jobs.forEach(function (j) { S.jobs.set(j.id, Object.assign({}, S.jobs.get(j.id) || {}, j)); });
-        Array.from(S.jobs.keys()).forEach(function (id) { if (!keep.has(id)) S.jobs.delete(id); });
-        if (S.selectedJob !== null && S.selectedJob !== 0 && !keep.has(S.selectedJob)) S.selectedJob = null;
-        renderConsole();
+        applyJobsSnapshot(res);
       } catch (e) { showError(e); }
     },
 

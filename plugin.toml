@@ -18,6 +18,12 @@ change-notes = """
 +  would receive the local passphrase. Passphrase autofill is disabled across
 +  proxy chains (jump hops do not inherit the strict options); open an
 +  interactive terminal and type the passphrase there instead.
++- Task console tabs: finished tasks (success / failed / cancelled) now show a
++  close button (x) on their tab. Closing removes the tab and releases the job
++  from the engine and the panel's cached log lines; closing the active tab
++  switches to the adjacent task (or the operation log when none remain).
++  Running tasks cannot be closed. The Clear button still bulk-clears all
++  finished tasks.
 +1.5.9 — auto-fill the saved password / key passphrase in SSH terminals:
 - Opening a terminal for a host whose password (or private-key passphrase) is
   saved now signs in automatically on Windows: the interactive ssh session uses

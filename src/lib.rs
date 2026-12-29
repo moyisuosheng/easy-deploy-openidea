@@ -800,6 +800,14 @@ impl EasyDeploy {
                     None => Err(OpError::not_found(format!("任务 #{job_id} 不存在（可能已被更早的任务挤出历史记录）。"))),
                 }
             }
+            "close-job" => {
+                let job_id = arg_i32(msg, "jobId")?;
+                if self.jobs.close_finished(job_id).is_err() {
+                    return Err(OpError::invalid("任务仍在运行，完成后才能关闭。"));
+                }
+                let jobs: Vec<Value> = self.jobs.list.iter().map(job_summary).collect();
+                Ok(json!({ "jobs": jobs }))
+            }
             "clear-jobs" => {
                 self.jobs.list.retain(|j| !j.status.is_finished());
                 let jobs: Vec<Value> = self.jobs.list.iter().map(job_summary).collect();
