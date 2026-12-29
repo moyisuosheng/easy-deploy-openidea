@@ -789,7 +789,7 @@
     var badge = $('#sshpass-badge');
     if (badge) {
       if (st.sshpass) { badge.textContent = 'sshpass 可用'; badge.className = 'badge ok'; badge.title = '密码/口令通过 sshpass 自动输入'; }
-      else if (st.askpass) { badge.textContent = 'askpass 可用'; badge.className = 'badge ok'; badge.title = '密码/口令通过 Windows OpenSSH 内置 askpass 自动输入，无需 sshpass'; }
+      else if (st.askpass) { badge.textContent = 'askpass 可用'; badge.className = 'badge ok'; badge.title = '密码/口令通过 Windows OpenSSH 内置 askpass 自动输入（含打开终端时），无需 sshpass'; }
       else { badge.textContent = '未检测到 sshpass'; badge.className = 'badge warn'; badge.title = '密码主机无法自动执行：请使用私钥认证，或打开交互式终端手动输入密码'; }
     }
     updateTabCounts();
@@ -1170,7 +1170,7 @@
     var pwdPlaceholder = pwdSaved ? '已保存密码（DPAPI 加密，留空保持不变）' : (pwdCached ? '已缓存会话密码（留空则保持不变）' : '输入密码');
     var ppPlaceholder = ppSaved ? '已保存口令（DPAPI 加密，留空保持不变）' : (ppCached ? '已缓存口令（留空则保持不变）' : '如果私钥有口令，可在此输入');
     var autoHint = S.state.askpass
-      ? '自动执行通过 OpenSSH 内置 askpass 完成，无需 sshpass。'
+      ? '自动执行与打开终端都通过 OpenSSH 内置 askpass 自动输入密码（需已输入或记住密码），无需 sshpass。'
       : '自动执行需要本机安装 sshpass 并授予 process:sshpass 权限；否则可改用私钥，或在终端里手动输入密码。';
     var saveHint = canRemember
       ? '密码不会明文写入配置：默认只在本次会话内存中；勾选下方“记住密码”后使用 Windows DPAPI 加密保存在本机（仅当前 Windows 用户可解密）。'

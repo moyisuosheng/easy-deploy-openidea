@@ -1,6 +1,6 @@
 id = "moyisuosheng.easy-deploy"
 name = "Easy Deploy"
-version = "1.5.8"
+version = "1.5.9"
 description = "One-click SSH deployment for OpenIDEA: host book with proxy chains, reusable commands, upload profiles (SFTP/SCP, regex entries, exclude suffixes, pre/post commands), parallel deploy groups, SFTP panel, encrypted import/export and Arthas hot reload — a functional counterpart of the easy-deploy IntelliJ plugin, driven by your system OpenSSH client."
 authors = ["moyisuosheng"]
 license = "MIT"
@@ -8,6 +8,14 @@ homepage = "https://github.com/moyisuosheng/easy-deploy-openidea"
 categories = ["tools"]
 icon = "icons/easy-deploy.svg"
 change-notes = """
+1.5.9 — auto-fill the saved password / key passphrase in SSH terminals:
+- Opening a terminal for a host whose password (or private-key passphrase) is
+  saved now signs in automatically on Windows: the interactive ssh session uses
+  the built-in askpass helper (`SSH_ASKPASS` + `SSH_ASKPASS_REQUIRE=force`), the
+  same way background commands and uploads already do. Hosts without a saved
+  secret, or non-Windows systems without the helper, still show the normal
+  password prompt in the terminal. When a proxy chain contains a password hop
+  with no saved password, nothing is injected so every prompt is typed by hand.
 1.5.8 — GitHub Labels style tags (multi-label, colors, rename, untagged):
 - Tags are now GitHub-Labels style: every host can carry any number of tags
   (`tags` array; replaces the single `tag` field). A host without tags shows a

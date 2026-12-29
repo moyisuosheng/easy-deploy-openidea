@@ -8,7 +8,10 @@
 //! * otherwise, on Windows, they are handed to OpenSSH's own askpass hook:
 //!   `SSH_ASKPASS` points to a `.cmd` helper that echoes the
 //!   `EASYDEPLOY_ASKPASS_SECRET` environment variable, and
-//!   `SSH_ASKPASS_REQUIRE=force` makes ssh/scp/sftp always use it.
+//!   `SSH_ASKPASS_REQUIRE=force` makes ssh/scp/sftp always use it. Interactive
+//!   terminals (`Purpose::Interactive`) use the same hook so a cached secret
+//!   signs in automatically; with no cached secret the terminal prompts the
+//!   user as usual.
 //!
 //! `sftp` commands are read from standard input instead of `-b batchfile`:
 //! `-b` turns on BatchMode, which skips password/passphrase authentication
@@ -169,7 +172,10 @@ pub enum Purpose {
     /// `scp` transfer: `sources` are local paths (upload) or `user@host:path`
     /// specs (download), `target` is `user@host:path` or a local directory.
     Scp { recursive: bool, sources: Vec<String>, target: String },
-    /// Interactive login shell for a terminal tab (no BatchMode).
+    /// Interactive login shell for a terminal tab (no BatchMode). When a
+    /// password / passphrase is cached and the askpass helper is available it
+    /// is injected too, so opening the terminal signs in automatically;
+    /// otherwise the user types the secret in the terminal.
     Interactive,
 }
 
@@ -248,6 +254,9 @@ pub fn build(
     let mut passphrase_host: Option<(i32, String)> = None;
     let mut key_paths: Vec<String> = Vec::new();
     let mut first_password_host: Option<(i32, String)> = None;
+    // Interactive terminal: true when a password hop has no cached secret.
+    // Then every prompt is left to the user (no partial askpass injection).
+    let mut interactive_missing_password = false;
 
     for h in &hosts_for_auth {
         // Defence in depth: refuse identities that OpenSSH would parse as
@@ -261,7 +270,10 @@ pub fn build(
             let pw = sec.and_then(|s| s.password.clone()).filter(|p| !p.is_empty());
             match pw {
                 // An interactive terminal lets the user type the password when none is cached.
-                None if interactive => continue,
+                None if interactive => {
+                    interactive_missing_password = true;
+                    continue;
+                }
                 None => {
                     return Err(AuthError::PasswordMissing { host_id: h.id, host: h.display_name() });
                 }
@@ -294,12 +306,19 @@ pub fn build(
     // Decide how authentication prompts are answered.
     //  * password auth anywhere in the chain -> sshpass (SSHPASS), else askpass on Windows
     //  * only passphrase-protected keys        -> sshpass (-P passphrase), else askpass
+    //  * interactive terminal                  -> sshpass if usable, else askpass when
+    //                                             every needed secret is cached, else the
+    //                                             user types it in the terminal
     //  * otherwise                             -> BatchMode=yes (agent or plain key)
     let mut secret_for_askpass: Option<String> = None;
+    let interactive_askpass = interactive && !interactive_missing_password && io.askpass.is_some();
     let wrapper: Option<(Vec<String>, String)> = if let Some(pw) = &password_value {
         if io.sshpass {
             Some((vec!["-e".to_owned()], pw.clone()))
         } else if interactive {
+            if interactive_askpass {
+                secret_for_askpass = Some(pw.clone());
+            }
             None
         } else if io.askpass.is_some() {
             secret_for_askpass = Some(pw.clone());
@@ -313,6 +332,9 @@ pub fn build(
         if io.sshpass {
             Some((vec!["-P".to_owned(), "passphrase".to_owned(), "-e".to_owned()], pp.clone()))
         } else if interactive {
+            if interactive_askpass {
+                secret_for_askpass = Some(pp.clone());
+            }
             None
         } else if io.askpass.is_some() {
             secret_for_askpass = Some(pp.clone());
@@ -561,11 +583,28 @@ mod tests {
         assert!(sftp.via_askpass);
         assert!(opt_value(&sftp.args, "BatchMode").is_none());
         assert_eq!(sftp.env.len(), 3);
-        // An interactive terminal lets the user type the password: askpass is not injected.
+        // An interactive terminal with a cached password also signs in through
+        // the askpass helper (SSH_ASKPASS_REQUIRE=force overrides the tty).
         let term = build(&chain, &Purpose::Interactive, &secrets, &askpass).unwrap();
         assert_eq!(term.program, "ssh");
-        assert!(!term.via_askpass);
-        assert!(term.env.is_empty());
+        assert!(term.via_askpass);
+        assert!(!term.args.iter().any(|a| a.contains("p@ss")));
+        assert!(term.args.contains(&"-t".to_owned()));
+        assert!(opt_value(&term.args, "BatchMode").is_none());
+        assert_eq!(opt_value(&term.args, "NumberOfPasswordPrompts"), Some("NumberOfPasswordPrompts=1"));
+        assert_eq!(term.env.len(), 3);
+        assert_eq!(
+            term.env.iter().find(|(k, _)| k == "EASYDEPLOY_ASKPASS_SECRET").map(|(_, v)| v.as_str()),
+            Some("p@ss w0rd")
+        );
+        // No cached password, or no askpass helper: the terminal prompts the user.
+        let typed = build(&chain, &Purpose::Interactive, &HashMap::new(), &askpass).unwrap();
+        assert!(!typed.via_askpass);
+        assert!(typed.env.is_empty());
+        let no_helper = IoOptions { sshpass: false, askpass: None, ..Default::default() };
+        let typed2 = build(&chain, &Purpose::Interactive, &secrets, &no_helper).unwrap();
+        assert!(!typed2.via_askpass);
+        assert!(typed2.env.is_empty());
 
         // Passphrase-protected key with askpass instead of sshpass.
         let mut s = servers();
@@ -643,6 +682,44 @@ mod tests {
         // passphrase set but sshpass missing -> typed error (non-interactive)
         let err = build(&chain, &Purpose::Exec("hostname".into()), &secrets, &io(false)).unwrap_err();
         assert_eq!(err.code(), "sshpass_unavailable");
+    }
+
+    #[test]
+    fn interactive_terminal_askpass_requires_every_password_hop() {
+        let askpass = IoOptions { sshpass: false, askpass: Some(r"C:/data/easydeploy-askpass.cmd".into()), ..Default::default() };
+        // Proxy chain: jump #1 (password) -> target #3 (password).
+        let mut s = servers();
+        s[0].auth_type = AUTH_PASSWORD;
+        s[0].pem_private_key.clear();
+        s[2].proxy = Some(1);
+        let chain = resolve_chain(&s, 3).unwrap();
+        let mut secrets = HashMap::new();
+        secrets.insert(3, Secrets { password: Some("shared".into()), passphrase: None });
+        // Only the target has a cached password: no partial askpass injection.
+        let term = build(&chain, &Purpose::Interactive, &secrets, &askpass).unwrap();
+        assert!(!term.via_askpass);
+        assert!(term.env.is_empty());
+        assert!(opt_value(&term.args, "BatchMode").is_none());
+        // Both hops share the cached password: the terminal logs in automatically.
+        secrets.insert(1, Secrets { password: Some("shared".into()), passphrase: None });
+        let term = build(&chain, &Purpose::Interactive, &secrets, &askpass).unwrap();
+        assert!(term.via_askpass);
+        assert_eq!(term.env.len(), 3);
+        assert_eq!(opt_value(&term.args, "NumberOfPasswordPrompts"), Some("NumberOfPasswordPrompts=1"));
+        // Passphrase-protected key: the same askpass injection carries the passphrase.
+        let mut s = servers();
+        s[2].auth_type = AUTH_PRIVATE_KEY;
+        s[2].pem_private_key = r"C:/keys/id_ed25519".into();
+        let chain = resolve_chain(&s, 3).unwrap();
+        let mut secrets = HashMap::new();
+        secrets.insert(3, Secrets { password: None, passphrase: Some("key-secret".into()) });
+        let term = build(&chain, &Purpose::Interactive, &secrets, &askpass).unwrap();
+        assert!(term.via_askpass);
+        assert_eq!(term.env.len(), 3);
+        assert_eq!(
+            term.env.iter().find(|(k, _)| k == "EASYDEPLOY_ASKPASS_SECRET").map(|(_, v)| v.as_str()),
+            Some("key-secret")
+        );
     }
 
     #[test]
